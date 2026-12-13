@@ -19,6 +19,7 @@ pub mod drums;
 pub mod edit;
 pub mod engine;
 pub mod fft;
+pub mod fs;
 pub mod fx;
 pub mod media;
 pub mod nam;

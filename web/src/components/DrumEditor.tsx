@@ -97,7 +97,9 @@ export function DrumEditor() {
                 onChange={(e) => setLanes(d.lanes.map((x, i) => (i === li ? { ...x, sound: e.target.value } : x)))}
               >
                 {[...new Set([...kit, l.sound])].map((k) => (
-                  <option key={k}>{k}</option>
+                  <option key={k} value={k}>
+                    {S.kit[k] ?? k}
+                  </option>
                 ))}
               </select>
               <input
@@ -120,7 +122,7 @@ export function DrumEditor() {
                 className={cx(s.step, si % beatEvery === 0 && s.stepBeat, v > 0 && s.stepOn)}
                 style={v > 0 ? { opacity: 0.45 + 0.55 * (v / 127) } : undefined}
                 onClick={(e) => toggle(li, si, e.shiftKey)}
-                title={`step ${si + 1}${v ? ` · ${v}` : ""}`}
+                title={`${S.step(si + 1)}${v ? ` · ${v}` : ""}`}
               />
             ))}
           </div>

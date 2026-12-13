@@ -10,12 +10,13 @@ import { Mixer } from "./Mixer";
 import { Setup } from "./Setup";
 import s from "./ui.module.css";
 
-const TABS: [Panel, string][] = [
-  ["mixer", S.mixer],
-  ["fx", S.effects],
-  ["drums", S.drums],
-  ["clip", S.clip],
-  ["setup", S.setup],
+// Read at render time, so a language switch shows at once.
+const TABS: [Panel, () => string][] = [
+  ["mixer", () => S.mixer],
+  ["fx", () => S.effects],
+  ["drums", () => S.drums],
+  ["clip", () => S.clip],
+  ["setup", () => S.setup],
 ];
 
 export function BottomPanel() {
@@ -26,7 +27,7 @@ export function BottomPanel() {
       <div className={s.tabs}>
         {TABS.map(([id, label]) => (
           <button key={id} className={cx(s.tab, panel === id && s.tabOn)} onClick={() => setPanel(id)}>
-            {label}
+            {label()}
           </button>
         ))}
       </div>

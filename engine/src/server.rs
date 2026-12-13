@@ -936,6 +936,36 @@ impl State {
                 let kbps = opt(a, "mp3_kbps", u32_)?.unwrap_or(256);
                 json!({"path": path, "frames": self.eng()?.bounce(&path, tail, kbps)?})
             }
+            "fs.list" => {
+                // Start from the given path (or the nearest folder above it, e.g. for a file that
+                // doesn't exist yet), else next to the open project, else home.
+                let start = opt(a, "path", str_)?
+                    .filter(|p| !p.trim().is_empty())
+                    .map(PathBuf::from);
+                let start = start
+                    .or_else(|| {
+                        self.dir
+                            .as_ref()
+                            .and_then(|d| d.parent().map(Path::to_path_buf))
+                    })
+                    .unwrap_or_else(crate::fs::home);
+                let dir = start
+                    .ancestors()
+                    .find(|p| p.is_dir())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(crate::fs::home);
+                let exts: Vec<String> = a
+                    .get("exts")
+                    .and_then(Value::as_array)
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let hidden = opt(a, "hidden", bool_)?.unwrap_or(false);
+                serde_json::to_value(crate::fs::list(&dir, &exts, hidden)?)?
+            }
             "drive.status" => self.drive_status(),
             "drive.login" => self.drive_job("login", |d| {
                 d.client()?;
@@ -1360,6 +1390,26 @@ mod tests {
         assert!(root.join("mix.wav").exists());
         let r = c.call("project.recent", json!({}), &mut ev);
         assert_eq!(r["result"][0]["path"], json!(dir));
+
+        // Folder listing for the file picker: a file that doesn't exist yet opens its folder.
+        let r = c.call(
+            "fs.list",
+            json!({"path": root.join("nope").join("mix.wav"), "exts": ["wav"]}),
+            &mut ev,
+        );
+        assert_eq!(
+            r["result"]["path"],
+            json!(std::fs::canonicalize(&root).unwrap()),
+            "{r}"
+        );
+        assert!(
+            r["result"]["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["name"] == "mix.wav" && e["dir"] == false),
+            "{r}"
+        );
 
         // Drive without an OAuth client: status says so, a push fails as a `drive` event.
         let r = c.call("drive.status", json!({}), &mut ev);

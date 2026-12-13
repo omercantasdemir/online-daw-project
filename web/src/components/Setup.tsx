@@ -5,10 +5,8 @@ import type { DeviceInfo, DriveStatus } from "@/engine/protocol";
 import { useDaw } from "@/store";
 import { S } from "@/strings";
 import { cx } from "./cx";
+import { FilePicker, PathField } from "./FilePicker";
 import s from "./ui.module.css";
-
-// QUESTION: paths are typed by hand because the page can't see the engine's disk. A native
-// folder/file picker served by the engine (or a small file browser over the API) would be nicer.
 
 export function Setup() {
   const project = useDaw((st) => st.project);
@@ -26,6 +24,7 @@ export function Setup() {
   const [importPath, setImportPath] = useState("");
   const [bouncePath, setBouncePath] = useState("");
   const [kbps, setKbps] = useState("256");
+  const [newOpen, setNewOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -98,8 +97,15 @@ export function Setup() {
         </div>
         <span className={s.muted}>
           {audio
-            ? `${audio.input ?? "no input"} → ${audio.output} · ${audio.in_channels} in / ${audio.out_channels} out · ${audio.buffer_frames ?? "?"} frames (${audio.buffer_frames ? ((audio.buffer_frames / audio.sample_rate) * 1000).toFixed(1) : "?"} ms)`
-            : "no device open"}
+            ? S.deviceSummary(
+                audio.input ?? S.noInput,
+                audio.output,
+                audio.in_channels,
+                audio.out_channels,
+                String(audio.buffer_frames ?? "?"),
+                audio.buffer_frames ? ((audio.buffer_frames / audio.sample_rate) * 1000).toFixed(1) : "?",
+              )
+            : S.noDevice}
         </span>
       </div>
 
@@ -111,7 +117,7 @@ export function Setup() {
           <select className={s.select} value={calIn} onChange={(e) => setCalIn(e.target.value)}>
             {Array.from({ length: audio?.in_channels ?? 2 }, (_, i) => (
               <option key={i} value={i}>
-                in {i + 1}
+                {S.inN(i + 1)}
               </option>
             ))}
           </select>
@@ -122,7 +128,7 @@ export function Setup() {
               setBusy(true);
               const r = await run<{ frames: number; ms: number; confidence: number }>("devices.calibrate", { input: Number(calIn) });
               setBusy(false);
-              if (r) notify("info", `Round trip ${r.ms.toFixed(2)} ms (${r.frames} frames), confidence ${r.confidence.toFixed(2)}`);
+              if (r) notify("info", S.roundTrip(r.ms.toFixed(2), r.frames, r.confidence.toFixed(2)));
             }}
           >
             {busy ? "…" : S.calibrate}
@@ -130,7 +136,7 @@ export function Setup() {
         </div>
         {project && (
           <span className={s.muted}>
-            {S.recordOffset}: {project.record_offset_frames} frames ({((project.record_offset_frames / project.sample_rate) * 1000).toFixed(2)} ms)
+            {S.recordOffset}: {project.record_offset_frames} {S.frames} ({((project.record_offset_frames / project.sample_rate) * 1000).toFixed(2)} ms)
           </span>
         )}
       </div>
@@ -139,14 +145,34 @@ export function Setup() {
         <span className={s.title}>{S.project}</span>
         <span className={s.muted}>{path ?? "—"}</span>
         <div className={s.row}>
-          <input className={s.input} value={projPath} onChange={(e) => setProjPath(e.target.value)} placeholder={S.projectPath} />
-          <button className={s.btn} disabled={!projPath} onClick={() => run("project.new", { path: projPath, sample_rate: 48000 }).then(refresh)}>
-            {S.newProject}
-          </button>
+          <PathField
+            value={projPath}
+            onChange={setProjPath}
+            mode="project"
+            placeholder={S.projectPath}
+            title={S.openProject}
+            onPick={(p) => run("project.open", { path: p }).then(refresh)}
+          />
           <button className={s.btn} disabled={!projPath} onClick={() => run("project.open", { path: projPath }).then(refresh)}>
             {S.openProject}
           </button>
+          <button className={cx(s.btn, s.on)} onClick={() => setNewOpen(true)}>
+            {S.newProject}
+          </button>
         </div>
+        {newOpen && (
+          <FilePicker
+            mode="save"
+            title={S.newProjectTitle}
+            start={path ?? undefined}
+            defaultName={S.newSongName}
+            onClose={() => setNewOpen(false)}
+            onPick={(p) => {
+              setNewOpen(false);
+              run("project.new", { path: p, sample_rate: 48000 }).then(refresh);
+            }}
+          />
+        )}
         {recent.length > 0 && (
           <div className={s.list}>
             {recent.map((r) => (
@@ -163,14 +189,23 @@ export function Setup() {
       <div className={s.section}>
         <span className={s.title}>{S.importWav}</span>
         <div className={s.row}>
-          <input className={s.input} value={importPath} onChange={(e) => setImportPath(e.target.value)} placeholder="/path/to/file.wav" />
+          <PathField
+            value={importPath}
+            onChange={setImportPath}
+            mode="file"
+            exts={["wav"]}
+            placeholder={S.wavPath}
+            title={S.importWav}
+            disabled={!project}
+            onPick={(p) => run("media.import", { path: p, start: 0 })}
+          />
           <button className={s.btn} disabled={!project || !importPath} onClick={() => run("media.import", { path: importPath, start: 0 })}>
             {S.importBtn}
           </button>
         </div>
         <span className={s.title}>{S.bounce}</span>
         <div className={s.row}>
-          <input className={s.input} value={bouncePath} onChange={(e) => setBouncePath(e.target.value)} placeholder="/path/to/mix.wav or .mp3" />
+          <PathField value={bouncePath} onChange={setBouncePath} mode="save" exts={["wav", "mp3"]} placeholder={S.bouncePath} title={S.bounce} defaultName="mix.wav" disabled={!project} />
           {/\.mp3$/i.test(bouncePath) && (
             <select className={s.select} value={kbps} onChange={(e) => setKbps(e.target.value)} title="MP3 bitrate">
               {["128", "160", "192", "224", "256", "320"].map((k) => (
@@ -185,7 +220,7 @@ export function Setup() {
             disabled={!project || !bouncePath}
             onClick={async () => {
               const r = await run<{ path: string; frames: number }>("render.bounce", { path: bouncePath, tail_seconds: 1, mp3_kbps: Number(kbps) });
-              if (r && project) notify("info", `Wrote ${r.path} (${(r.frames / project.sample_rate).toFixed(1)} s)`);
+              if (r && project) notify("info", S.wrote(r.path, (r.frames / project.sample_rate).toFixed(1)));
             }}
           >
             {S.bounceBtn}
@@ -251,11 +286,13 @@ function DriveSection() {
               {list.map((f) => (
                 <div key={f.id} className={s.row}>
                   <span style={{ minWidth: 120 }}>{f.name}</span>
-                  <input
-                    className={s.input}
+                  <PathField
                     value={dest(f.id, f.name)}
+                    onChange={(v) => setTarget({ ...target, [f.id]: v })}
+                    mode="save"
                     placeholder={S.drivePullTo}
-                    onChange={(e) => setTarget({ ...target, [f.id]: e.target.value })}
+                    title={S.drivePullTo}
+                    defaultName={f.name}
                   />
                   <button className={s.btn} disabled={busy || !dest(f.id, f.name)} onClick={() => run("drive.pull", { id: f.id, path: dest(f.id, f.name) })}>
                     {drive.busy === "pull" ? "…" : S.drivePull}

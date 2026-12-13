@@ -17,6 +17,8 @@ import {
   xToFrame,
   zoomAt,
 } from "@/timeline/geometry";
+import { type MenuRow, audioClipMenu, drumClipMenu } from "@/timeline/clip-menu";
+import { ClipMenu } from "./ClipMenu";
 import { cx } from "./cx";
 import { HMeter } from "./Meter";
 import s from "./ui.module.css";
@@ -121,6 +123,7 @@ export function Arrange() {
   const status = useDaw((st) => st.status);
   const peaks = useDaw((st) => st.peaks);
   const peaksTick = useDaw((st) => st.peaksTick);
+  const lang = useDaw((st) => st.lang);
   const selectedClip = useDaw((st) => st.selectedClip);
   const snap = useDaw((st) => st.snap);
   const { run, select, setView, setPanel } = useDaw.getState();
@@ -132,6 +135,8 @@ export function Arrange() {
   const [scrollY, setScrollY] = useState(0);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [loopPreview, setLoopPreview] = useState<{ start: number; end: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; rows: MenuRow[] } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const drag = useRef<Drag | null>(null);
 
   // The timeline only mounts once a project is open, so watch it whenever it (re)appears.
@@ -170,7 +175,7 @@ export function Arrange() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const p = loopPreview ? { ...project, loop_range: loopPreview, loop_enabled: true } : project;
     drawTimeline(ctx, { project: p, view, width: size.w, height: size.h, scrollY, position: status.position, peaks, selectedClip, preview });
-  }, [project, view, size, scrollY, status.position, peaks, peaksTick, selectedClip, preview, loopPreview]);
+  }, [project, view, size, scrollY, status.position, peaks, peaksTick, selectedClip, preview, loopPreview, lang]);
 
   if (!project) return <div className={s.empty}>{S.noProject}</div>;
 
@@ -180,6 +185,26 @@ export function Arrange() {
     const x = e.clientX - r.left;
     const y = e.clientY - r.top;
     return { x, y, cy: y < RULER ? y : y + scrollY };
+  };
+
+  // Right-click on a clip: its menu (see timeline/clip-menu.ts).
+  const onContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const { x, cy } = point(e);
+    const hit = hitTest(project, view, x, cy);
+    if (hit.kind === "clip" || hit.kind === "clip-start" || hit.kind === "clip-end" || hit.kind === "fade-in" || hit.kind === "fade-out") {
+      const t = project.tracks[hit.track];
+      const c = t.clips.find((c) => c.id === hit.clipId)!;
+      select(c.id, t.id);
+      setMenu({ x: e.clientX, y: e.clientY, rows: audioClipMenu(project, c, xToFrame(x, view), step, S) });
+    } else if (hit.kind === "drum" || hit.kind === "drum-end") {
+      const t = project.tracks[hit.track];
+      const d = t.drums.find((d) => d.id === hit.clipId)!;
+      select(d.id, t.id);
+      setMenu({ x: e.clientX, y: e.clientY, rows: drumClipMenu(project, t.id, d, S) });
+    } else {
+      setMenu(null);
+    }
   };
 
   const onPointerDown = async (e: React.PointerEvent) => {
@@ -360,7 +385,7 @@ export function Arrange() {
         setPanel("drums");
       }
     } else {
-      const r = await run<{ track_id: number }>("track.add", { name: `Track ${project.tracks.length + 1}`, input: 0 });
+      const r = await run<{ track_id: number }>("track.add", { name: S.trackName(project.tracks.length + 1), input: 0 });
       if (r) select(null, r.track_id);
     }
   };
@@ -391,8 +416,9 @@ export function Arrange() {
           onPointerUp={onPointerUp}
           onDoubleClick={onDoubleClick}
           onWheel={onWheel}
-          onContextMenu={(e) => e.preventDefault()}
+          onContextMenu={onContextMenu}
         />
+        {menu && <ClipMenu x={menu.x} y={menu.y} rows={menu.rows} onClose={closeMenu} />}
       </div>
     </div>
   );

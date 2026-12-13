@@ -5,7 +5,7 @@ import type { DriveProject, DriveStatus, EngineEvent, Meters, Peaks, Project, St
 import { MeterBallistics, type Snap } from "@/lib/audio-math";
 import { PeaksCache } from "@/lib/peaks-cache";
 import type { View } from "@/timeline/geometry";
-import { S } from "@/strings";
+import { LANG_KEY, type Lang, S, applyLang, initialLang } from "@/strings";
 
 export type ConnState = "idle" | "connecting" | "pairing" | "ready" | "offline";
 export type Panel = "mixer" | "fx" | "drums" | "clip" | "setup";
@@ -58,6 +58,7 @@ export interface DawState {
   peaksTick: number;
   drive: DriveStatus | null;
   driveProjects: DriveProject[] | null;
+  lang: Lang;
 
   connect(kind: "engine" | "mock", url?: string): Promise<void>;
   pair(code: string): Promise<void>;
@@ -69,6 +70,9 @@ export interface DawState {
   setSnap(s: Snap): void;
   select(clip: number | null, track?: number | null): void;
   setPanel(p: Panel): void;
+  /** Reads the saved / browser language (after the first render, so hydration matches). */
+  initLang(): void;
+  setLang(l: Lang): void;
 }
 
 let noticeId = 1;
@@ -134,9 +138,9 @@ export const useDaw = create<DawState>((set, get) => {
         if (!e.ok) break; // the engine also sends the error as a notice
         if (e.op === "login") get().notify("info", S.driveSignedIn);
         if (e.op === "list" && e.result) set({ driveProjects: e.result });
-        if (e.op === "push" && e.result) get().notify("info", `Pushed to Drive: ${e.result.uploaded} file(s) uploaded, ${e.result.already_there} already there`);
+        if (e.op === "push" && e.result) get().notify("info", S.drivePushed(e.result.uploaded, e.result.already_there));
         if (e.op === "pull" && e.result) {
-          get().notify("info", `Pulled into ${e.result.path} (${e.result.downloaded} file(s))`);
+          get().notify("info", S.drivePulled(e.result.path, e.result.downloaded));
           void get().run("project.open", { path: e.result.path });
         }
         break;
@@ -193,6 +197,7 @@ export const useDaw = create<DawState>((set, get) => {
     peaksTick: 0,
     drive: null,
     driveProjects: null,
+    lang: "en",
 
     async connect(kind, url) {
       get().conn?.close();
@@ -280,6 +285,16 @@ export const useDaw = create<DawState>((set, get) => {
     },
     setPanel(panel) {
       set({ panel });
+    },
+    initLang() {
+      const l = initialLang(storage()?.getItem(LANG_KEY) ?? null, typeof navigator === "undefined" ? undefined : navigator.language);
+      applyLang(l);
+      set({ lang: l });
+    },
+    setLang(lang) {
+      applyLang(lang);
+      storage()?.setItem(LANG_KEY, lang);
+      set({ lang });
     },
   };
 });

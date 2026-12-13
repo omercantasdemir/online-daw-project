@@ -5,25 +5,9 @@ import { DEFAULT_EFFECTS, EFFECT_PARAMS, type EffectType, type Fx } from "@/engi
 import { useDaw } from "@/store";
 import { S } from "@/strings";
 import { cx } from "./cx";
+import { PathField } from "./FilePicker";
 import s from "./ui.module.css";
 
-const NAMES: Record<EffectType, string> = { gain: "Gain", eq: "EQ", gate: "Noise gate", delay: "Delay", reverb: "Reverb", cab: "Cab IR", nam: "NAM amp" };
-const LABELS: Record<string, string> = {
-  db: "Gain",
-  low_db: "Low",
-  mid_db: "Mid",
-  mid_hz: "Mid freq",
-  high_db: "High",
-  threshold_db: "Threshold",
-  release_ms: "Release",
-  ms: "Time",
-  feedback: "Feedback",
-  mix: "Mix",
-  size: "Size",
-  damping: "Damping",
-  input_db: "Input",
-  output_db: "Output",
-};
 
 function FxCard({ trackId, index, fx, count }: { trackId: number; index: number; fx: Fx; count: number }) {
   const run = useDaw((st) => st.run);
@@ -44,7 +28,7 @@ function FxCard({ trackId, index, fx, count }: { trackId: number; index: number;
   return (
     <div className={cx(s.fxCard, fx.bypass && s.fxOff)}>
       <div className={s.fxHead}>
-        <span className={s.title}>{NAMES[fx.type]}</span>
+        <span className={s.title}>{S.fxNames[fx.type]}</span>
         <span className={s.spacer} />
         <button className={cx(s.btn, s.small)} disabled={index === 0} onClick={() => run("fx.move", { track_id: trackId, from: index, to: index - 1 })} title="Earlier">
           ←
@@ -62,7 +46,7 @@ function FxCard({ trackId, index, fx, count }: { trackId: number; index: number;
       {(fx.type === "cab" || fx.type === "nam") && <span className={s.muted}>{fx.media}</span>}
       {params.map((p) => (
         <label key={p.key} className={s.param}>
-          <span>{LABELS[p.key] ?? p.key}</span>
+          <span>{S.fxLabels[p.key] ?? p.key}</span>
           <input type="range" min={p.min} max={p.max} step={p.step} value={v[p.key]} onChange={(e) => send({ ...fx, [p.key]: Number(e.target.value) } as Fx)} />
           <span className={s.muted}>
             {Number(v[p.key]).toFixed(p.step < 1 ? (p.step < 0.1 ? 2 : 1) : 0)} {p.unit}
@@ -80,9 +64,9 @@ export function Effects() {
   const [fileFx, setFileFx] = useState<{ type: "cab" | "nam"; path: string } | null>(null);
   const t = project?.tracks.find((t) => t.id === selected);
   if (!t) return <div className={s.muted}>{S.selectTrack}</div>;
-  const addFile = async () => {
-    if (!fileFx?.path.trim()) return;
-    const m = await run<{ media: string }>("media.add", { path: fileFx.path.trim() });
+  const addFile = async (path = fileFx?.path ?? "") => {
+    if (!fileFx || !path.trim()) return;
+    const m = await run<{ media: string }>("media.add", { path: path.trim() });
     if (m) {
       await run("fx.add", { track_id: t.id, effect: { ...DEFAULT_EFFECTS[fileFx.type], media: m.media, bypass: false } });
       setFileFx(null);
@@ -105,24 +89,27 @@ export function Effects() {
           }}
         >
           <option value="">{S.addEffect}</option>
-          {(Object.keys(NAMES) as EffectType[]).map((k) => (
+          {(Object.keys(S.fxNames) as EffectType[]).map((k) => (
             <option key={k} value={k}>
-              {NAMES[k]}
+              {S.fxNames[k]}
             </option>
           ))}
         </select>
         {fileFx !== null && (
           <>
-            <input
-              className={s.input}
-              autoFocus
-              value={fileFx.path}
-              onChange={(e) => setFileFx({ ...fileFx, path: e.target.value })}
-              placeholder={fileFx.type === "cab" ? S.cabPath : S.namPath}
-              onKeyDown={(e) => e.key === "Enter" && addFile()}
-            />
             <div className={s.row}>
-              <button className={cx(s.btn, s.on)} onClick={addFile}>
+              <PathField
+                value={fileFx.path}
+                onChange={(path) => setFileFx({ ...fileFx, path })}
+                mode="file"
+                exts={fileFx.type === "cab" ? ["wav"] : ["nam"]}
+                placeholder={fileFx.type === "cab" ? S.cabPath : S.namPath}
+                title={fileFx.type === "cab" ? S.loadIr : S.loadNam}
+                onPick={(p) => addFile(p)}
+              />
+            </div>
+            <div className={s.row}>
+              <button className={cx(s.btn, s.on)} onClick={() => addFile()}>
                 {fileFx.type === "cab" ? S.loadIr : S.loadNam}
               </button>
               <button className={s.btn} onClick={() => setFileFx(null)}>

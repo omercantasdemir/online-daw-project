@@ -59,7 +59,12 @@ function useShortcuts() {
 export function Daw() {
   const connState = useDaw((st) => st.connState);
   const connect = useDaw((st) => st.connect);
+  // Every component below reads `S` while rendering: re-rendering from here switches them all.
+  useDaw((st) => st.lang);
   useShortcuts();
+  useEffect(() => {
+    useDaw.getState().initLang();
+  }, []);
   useEffect(() => {
     // ?demo opens the mock; ?engine=ws://… points at another engine address.
     const q = new URLSearchParams(window.location.search);

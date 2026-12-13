@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useDaw } from "@/store";
 import { S } from "@/strings";
+import { LangSwitch } from "./LangSwitch";
 import s from "./ui.module.css";
 
 /** The engine's own page (pairing code, status): same host and port as the WebSocket. */
@@ -54,7 +55,11 @@ export function ConnectScreen() {
           connect("engine", u);
         }}
       >
-        <div className={s.title}>{S.connectTitle}</div>
+        <div className={s.row}>
+          <div className={s.title}>{S.connectTitle}</div>
+          <span className={s.spacer} />
+          <LangSwitch />
+        </div>
         <div className={s.muted}>{S.connectHelp}</div>
         <input className={s.input} value={u} onChange={(e) => setU(e.target.value)} spellCheck={false} />
         {connState === "offline" && <div className={s.error}>{lastError ?? S.offline}</div>}

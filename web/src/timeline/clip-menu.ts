@@ -1,0 +1,112 @@
+// What the right-click menu on a timeline clip offers. Pure, so it can be tested without a page:
+// the component only draws these items and runs their commands.
+
+import { type Clip, type DrumClip, type Project, drumLength, framesPerBeat } from "@/engine/protocol";
+import { snapTo } from "@/lib/audio-math";
+
+export type Cmd = [cmd: string, args: Record<string, unknown>];
+
+export type MenuAction =
+  /** Commands sent one after the other. */
+  | { kind: "cmds"; cmds: Cmd[] }
+  /** Copy a drum clip: `drums.add` gives the new id, then `drums.set` copies the pattern. */
+  | { kind: "copy-drums"; add: Record<string, unknown>; set: Record<string, unknown> }
+  /** Select the clip and show the Drums tab. */
+  | { kind: "edit-drums"; clipId: number };
+
+export interface MenuItem {
+  id: string;
+  label: string;
+  action: MenuAction;
+  disabled?: boolean;
+  /** A setting that's on now (reverse, the current fade). */
+  checked?: boolean;
+  danger?: boolean;
+}
+
+/** A row of small choices (fade presets) or a single entry. */
+export type MenuRow = { kind: "item"; item: MenuItem } | { kind: "choices"; label: string; items: MenuItem[] } | { kind: "sep" };
+
+export interface MenuText {
+  splitHere: string;
+  duplicate: string;
+  reverse: string;
+  fadeIn: string;
+  fadeOut: string;
+  fadeNone: string;
+  fadeBeat: string;
+  gainDown: string;
+  gainUp: string;
+  delete: string;
+  editPattern: string;
+}
+
+/** Fade lengths offered: none, 10 ms, 100 ms, one beat. */
+export function fadePresets(p: Project): { label: "none" | "10 ms" | "100 ms" | "beat"; frames: number }[] {
+  return [
+    { label: "none", frames: 0 },
+    { label: "10 ms", frames: Math.round(p.sample_rate * 0.01) },
+    { label: "100 ms", frames: Math.round(p.sample_rate * 0.1) },
+    { label: "beat", frames: Math.round(framesPerBeat(p)) },
+  ];
+}
+
+export function audioClipMenu(p: Project, c: Clip, mouseFrame: number, snapStep: number, t: MenuText): MenuRow[] {
+  const at = snapTo(mouseFrame, snapStep);
+  const canSplit = at > c.start && at < c.start + c.length;
+  const set = (id: string, label: string, args: Record<string, unknown>, extra: Partial<MenuItem> = {}): MenuItem => ({
+    id,
+    label,
+    action: { kind: "cmds", cmds: [["clip.set", { clip_id: c.id, ...args }]] },
+    ...extra,
+  });
+  const fades = (which: "fade_in" | "fade_out"): MenuItem[] =>
+    fadePresets(p).map((f) => ({
+      ...set(`${which}-${f.label}`, f.label === "none" ? t.fadeNone : f.label === "beat" ? t.fadeBeat : f.label, { [which]: f.frames }),
+      checked: c[which] === f.frames,
+    }));
+  return [
+    { kind: "item", item: { id: "split", label: t.splitHere, action: { kind: "cmds", cmds: [["clip.split", { clip_id: c.id, at }]] }, disabled: !canSplit } },
+    { kind: "item", item: { id: "duplicate", label: t.duplicate, action: { kind: "cmds", cmds: [["clip.duplicate", { clip_id: c.id, start: c.start + c.length }]] } } },
+    { kind: "item", item: set("reverse", t.reverse, { reverse: !c.reverse }, { checked: c.reverse }) },
+    { kind: "sep" },
+    { kind: "choices", label: t.fadeIn, items: fades("fade_in") },
+    { kind: "choices", label: t.fadeOut, items: fades("fade_out") },
+    { kind: "sep" },
+    {
+      kind: "choices",
+      label: `${c.gain_db > 0 ? "+" : ""}${c.gain_db.toFixed(1)} dB`,
+      items: [set("gain-down", t.gainDown, { gain_db: Math.max(-96, c.gain_db - 3) }), set("gain-up", t.gainUp, { gain_db: Math.min(24, c.gain_db + 3) })],
+    },
+    { kind: "sep" },
+    { kind: "item", item: { id: "delete", label: t.delete, action: { kind: "cmds", cmds: [["clip.delete", { clip_id: c.id }]] }, danger: true } },
+  ];
+}
+
+export function drumClipMenu(p: Project, trackId: number, d: DrumClip, t: MenuText): MenuRow[] {
+  return [
+    { kind: "item", item: { id: "edit", label: t.editPattern, action: { kind: "edit-drums", clipId: d.id } } },
+    {
+      kind: "item",
+      item: {
+        id: "duplicate",
+        label: t.duplicate,
+        action: {
+          kind: "copy-drums",
+          add: { track_id: trackId, start: d.start + drumLength(p, d), bars: d.bars, steps_per_bar: d.steps_per_bar },
+          set: { lanes: d.lanes, gain_db: d.gain_db },
+        },
+      },
+    },
+    { kind: "sep" },
+    { kind: "item", item: { id: "delete", label: t.delete, action: { kind: "cmds", cmds: [["drums.delete", { clip_id: d.id }]] }, danger: true } },
+  ];
+}
+
+/** Keeps a menu of `w`×`h` inside the window when opened at (x, y). */
+export function placeMenu(x: number, y: number, w: number, h: number, vw: number, vh: number): { left: number; top: number } {
+  return {
+    left: Math.max(4, Math.min(x, vw - w - 4)),
+    top: Math.max(4, Math.min(y, vh - h - 4)),
+  };
+}

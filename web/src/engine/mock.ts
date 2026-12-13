@@ -11,6 +11,7 @@ import {
   type DrumClip,
   type DrumLane,
   type EngineEvent,
+  type FsEntry,
   type Fx,
   type Meters,
   type Project,
@@ -542,6 +543,8 @@ export class MockEngine implements Conn {
       }
       case "render.bounce":
         return { path: a.path, frames: p.sample_rate * 10 };
+      case "fs.list":
+        return this.fsList(a);
       case "drive.status":
         return { ...this.drive };
       case "drive.login":
@@ -600,6 +603,49 @@ export class MockEngine implements Conn {
       out.push(-a, a);
     }
     return { media, frames_per_peak: fpp, from, channels: 1, peaks: out };
+  }
+
+  /** A small made-up disk for the file picker. */
+  private fs: Record<string, FsEntry[]> = {
+    "/": [{ name: "demo", dir: true }],
+    "/demo": [
+      { name: "Demo", dir: true, project: true },
+      { name: "Old song", dir: true, project: true },
+      { name: "Samples", dir: true },
+      { name: "Tones", dir: true },
+    ],
+    "/demo/Demo": [{ name: "media", dir: true }, { name: "mix.wav", dir: false, size: 4_096_000 }],
+    "/demo/Demo/media": [],
+    "/demo/Old song": [{ name: "media", dir: true }],
+    "/demo/Old song/media": [],
+    "/demo/Samples": [
+      { name: "backing.wav", dir: false, size: 9_830_400 },
+      { name: "clap.wav", dir: false, size: 40_000 },
+      { name: "kick.wav", dir: false, size: 52_000 },
+    ],
+    "/demo/Tones": [
+      { name: "4x12 V30.wav", dir: false, size: 96_000 },
+      { name: "Plexi crunch.nam", dir: false, size: 310_000 },
+      { name: "readme.txt", dir: false, size: 900 },
+    ],
+  };
+
+  private fsList(a: Args) {
+    const exts = Array.isArray(a.exts) ? (a.exts as string[]).map((x) => x.replace(/^\./, "").toLowerCase()) : [];
+    let path = typeof a.path === "string" && a.path.trim() ? a.path.trim().replace(/\/+$/, "") || "/" : "/demo";
+    while (!(path in this.fs)) {
+      const up = path.slice(0, path.lastIndexOf("/")) || "/";
+      if (up === path) {
+        path = "/demo";
+        break;
+      }
+      path = up;
+    }
+    const entries = this.fs[path]
+      .filter((e) => e.dir || exts.length === 0 || exts.includes(e.name.split(".").pop()!.toLowerCase()))
+      .map((e) => ({ ...e }));
+    const parent = path === "/" ? null : path.slice(0, path.lastIndexOf("/")) || "/";
+    return { path, parent, sep: "/", entries, truncated: false, home: "/demo", roots: ["/"] };
   }
 
   /** Total length of a mock media file (used by trim). */

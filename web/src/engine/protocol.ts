@@ -117,6 +117,25 @@ export interface Peaks {
   peaks: number[];
 }
 
+export interface FsEntry {
+  name: string;
+  dir: boolean;
+  size?: number;
+  /** A folder with a project.json in it. */
+  project?: boolean;
+}
+
+/** `fs.list`: one folder on the engine's computer. */
+export interface Listing {
+  path: string;
+  parent: string | null;
+  sep: "/" | "\\";
+  entries: FsEntry[];
+  truncated: boolean;
+  home: string;
+  roots: string[];
+}
+
 export interface DriveStatus {
   /** drive-client.json (the Google OAuth client) is in the engine's config folder. */
   client: boolean;

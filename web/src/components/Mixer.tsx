@@ -20,7 +20,7 @@ function Fader({ db, onChange }: { db: number; onChange: (db: number) => void })
       value={dbToFader(db)}
       onChange={(e) => onChange(Math.round(faderToDb(Number(e.target.value)) * 10) / 10)}
       onDoubleClick={() => onChange(0)}
-      title="Double-click: 0 dB"
+      title={S.faderHelp}
     />
   );
 }
@@ -44,7 +44,7 @@ function Strip({ t, i }: { t: Track; i: number }) {
         value={t.pan}
         onChange={(e) => run("track.set", { track_id: t.id, pan: Number(e.target.value) })}
         onDoubleClick={() => run("track.set", { track_id: t.id, pan: 0 })}
-        title={`Pan ${t.pan === 0 ? "C" : t.pan < 0 ? `L${Math.round(-t.pan * 100)}` : `R${Math.round(t.pan * 100)}`} (double-click: centre)`}
+        title={S.panHelp(t.pan === 0 ? "C" : t.pan < 0 ? `L${Math.round(-t.pan * 100)}` : `R${Math.round(t.pan * 100)}`)}
       />
       <div className={s.faderRow}>
         <Fader db={t.volume_db} onChange={(db) => run("track.set", { track_id: t.id, volume_db: db })} />

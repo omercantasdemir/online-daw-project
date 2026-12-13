@@ -2,6 +2,7 @@
 
 import { type Clip, type DrumClip, type Project, drumLength, framesPerBar, framesPerBeat } from "@/engine/protocol";
 import type { PeaksCache } from "@/lib/peaks-cache";
+import { S } from "@/strings";
 import { RULER, type View, frameToX } from "./geometry";
 
 export const TRACK_COLORS = ["#4f9cf9", "#f97c4f", "#57c785", "#c77dff", "#f2c94c", "#4fd1c5", "#f45b8d", "#9aa5b1"];
@@ -217,7 +218,7 @@ function drawDrums(ctx: CanvasRenderingContext2D, d: DrawInput, dc: DrumClip, to
   ctx.fillStyle = THEME.bg;
   ctx.font = "11px system-ui, sans-serif";
   ctx.textBaseline = "middle";
-  ctx.fillText(`Drums · ${bars} bar${bars > 1 ? "s" : ""}`, x0 + 5, top + 9);
+  ctx.fillText(S.drumClipLabel(bars), x0 + 5, top + 9);
   if (d.selectedClip === dc.id) {
     ctx.strokeStyle = THEME.selected;
     ctx.lineWidth = 2;

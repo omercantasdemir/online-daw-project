@@ -6,6 +6,7 @@ import { SNAPS, type Snap, formatBars, formatClock, parseBars } from "@/lib/audi
 import { useDaw } from "@/store";
 import { S } from "@/strings";
 import { cx } from "./cx";
+import { LangSwitch } from "./LangSwitch";
 import s from "./ui.module.css";
 
 export function TopBar() {
@@ -40,7 +41,7 @@ export function TopBar() {
       <span className={s.badge}>{conn?.kind === "mock" ? S.demo : S.engine}</span>
       <div className={s.sep} />
       <div className={s.group}>
-        <button className={s.btn} title="Home" onClick={() => run("transport.locate", { frame: 0 })} disabled={!p}>
+        <button className={s.btn} title={S.home} onClick={() => run("transport.locate", { frame: 0 })} disabled={!p}>
           ⏮
         </button>
         <button className={cx(s.btn, status.playing && !status.recording && s.on)} onClick={() => run(status.playing ? "transport.stop" : "transport.play")} disabled={!p} title={`${S.play} / ${S.stop} (Space)`}>
@@ -71,7 +72,7 @@ export function TopBar() {
                 (e.target as HTMLInputElement).blur();
               }
             }}
-            title="Bar.beat.16th (type to jump)"
+            title={S.positionHelp}
           />
           <span className={s.lcd}>{formatClock(status.position, p.sample_rate)}</span>
           <div className={s.group}>
@@ -125,8 +126,9 @@ export function TopBar() {
           {status.audio.sample_rate / 1000} kHz · {status.audio.buffer_frames ?? "?"} · xruns {status.input_xruns}
         </span>
       ) : (
-        <span className={s.muted}>no audio device</span>
+        <span className={s.muted}>{S.noDevice}</span>
       )}
+      <LangSwitch />
       <button className={s.btn} onClick={disconnect}>
         {S.disconnect}
       </button>
