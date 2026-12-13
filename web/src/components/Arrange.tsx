@@ -1,0 +1,399 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { type Track, framesPerBar } from "@/engine/protocol";
+import { snapFrames, snapTo } from "@/lib/audio-math";
+import { useDaw } from "@/store";
+import { S } from "@/strings";
+import { THEME, TRACK_COLORS, type Preview, drawTimeline } from "@/timeline/draw";
+import {
+  RULER,
+  dragDrumBars,
+  dragFade,
+  dragMove,
+  dragTrim,
+  hitTest,
+  trackAt,
+  xToFrame,
+  zoomAt,
+} from "@/timeline/geometry";
+import { cx } from "./cx";
+import { HMeter } from "./Meter";
+import s from "./ui.module.css";
+
+const mediaLengths = new Map<string, number>();
+
+/** Media length for trim limits (asked once per file). */
+function useMediaLength() {
+  const run = useDaw((st) => st.run);
+  return useCallback(
+    async (media: string) => {
+      if (!mediaLengths.has(media)) {
+        const info = await run<{ frames: number }>("media.info", { media });
+        if (info) mediaLengths.set(media, info.frames);
+      }
+      return mediaLengths.get(media) ?? Number.POSITIVE_INFINITY;
+    },
+    [run],
+  );
+}
+
+function TrackHeader({ t, index }: { t: Track; index: number }) {
+  const run = useDaw((st) => st.run);
+  const selected = useDaw((st) => st.selectedTrack === t.id);
+  const select = useDaw((st) => st.select);
+  const meters = useDaw((st) => st.meters);
+  useDaw((st) => st.meterTick);
+  const inputs = useDaw((st) => st.status.audio?.in_channels ?? 2);
+  const height = useDaw((st) => st.view.trackHeight);
+  const [editing, setEditing] = useState(false);
+  const isDrums = t.drums.length > 0 && t.clips.length === 0 && t.input == null;
+  return (
+    <div className={cx(s.trackHead, selected && s.trackHeadSel)} style={{ height }} onMouseDown={() => select(useDaw.getState().selectedClip, t.id)}>
+      <div className={s.trackColor} style={{ background: TRACK_COLORS[index % TRACK_COLORS.length] }} />
+      <div className={s.trackBody}>
+        {editing ? (
+          <input
+            className={s.input}
+            defaultValue={t.name}
+            autoFocus
+            onBlur={(e) => {
+              setEditing(false);
+              if (e.target.value.trim() && e.target.value !== t.name) run("track.set", { track_id: t.id, name: e.target.value.trim() });
+            }}
+            onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+          />
+        ) : (
+          <div className={s.trackName} onDoubleClick={() => setEditing(true)} title="Double-click to rename">
+            {t.name}
+          </div>
+        )}
+        <div className={s.trackBtns}>
+          <button className={cx(s.btn, s.small, t.mute && s.on)} onClick={() => run("track.set", { track_id: t.id, mute: !t.mute })}>
+            {S.mute}
+          </button>
+          <button className={cx(s.btn, s.small, t.solo && s.on)} onClick={() => run("track.set", { track_id: t.id, solo: !t.solo })}>
+            {S.solo}
+          </button>
+          {!isDrums && (
+            <>
+              <button className={cx(s.btn, s.small, t.armed && s.rec)} onClick={() => run("track.set", { track_id: t.id, armed: !t.armed })} title="Arm for recording">
+                {S.arm}
+              </button>
+              <button className={cx(s.btn, s.small, t.monitor && s.on)} onClick={() => run("track.set", { track_id: t.id, monitor: !t.monitor })} title="Hear the input through this track">
+                {S.monitor}
+              </button>
+              <select
+                className={s.select}
+                style={{ fontSize: 11, padding: "1px 2px" }}
+                value={t.input ?? ""}
+                onChange={(e) => run("track.set", { track_id: t.id, input: e.target.value === "" ? null : Number(e.target.value) })}
+                title={S.input}
+              >
+                <option value="">–</option>
+                {Array.from({ length: Math.max(inputs, (t.input ?? 0) + 1) }, (_, i) => (
+                  <option key={i} value={i}>
+                    in {i + 1}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+        </div>
+        {height > 60 && <HMeter m={meters.tracks[index]} />}
+        {height > 70 && t.fx.length > 0 && <span className={s.muted} style={{ fontSize: 10 }}>{t.fx.filter((f) => !f.bypass).length} fx</span>}
+      </div>
+    </div>
+  );
+}
+
+type Drag =
+  | { kind: "move"; clipId: number; drum: boolean; x0: number; start: number; track: number }
+  | { kind: "trim"; clipId: number; edge: "start" | "end"; mediaLength: number }
+  | { kind: "fade"; clipId: number; which: "in" | "out" }
+  | { kind: "bars"; clipId: number }
+  | { kind: "ruler"; x0: number; f0: number; moved: boolean }
+  | { kind: "pan"; x0: number; start: number };
+
+export function Arrange() {
+  const project = useDaw((st) => st.project);
+  const view = useDaw((st) => st.view);
+  const status = useDaw((st) => st.status);
+  const peaks = useDaw((st) => st.peaks);
+  const peaksTick = useDaw((st) => st.peaksTick);
+  const selectedClip = useDaw((st) => st.selectedClip);
+  const snap = useDaw((st) => st.snap);
+  const { run, select, setView, setPanel } = useDaw.getState();
+  const mediaLength = useMediaLength();
+
+  const wrap = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [size, setSize] = useState({ w: 800, h: 300 });
+  const [scrollY, setScrollY] = useState(0);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [loopPreview, setLoopPreview] = useState<{ start: number; end: number } | null>(null);
+  const drag = useRef<Drag | null>(null);
+
+  // The timeline only mounts once a project is open, so watch it whenever it (re)appears.
+  const hasProject = project != null;
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasProject]);
+
+  const contentHeight = project ? RULER + project.tracks.length * view.trackHeight : 0;
+  const maxScroll = Math.max(0, contentHeight - size.h + 20);
+  useEffect(() => {
+    if (scrollY > maxScroll) setScrollY(maxScroll);
+  }, [maxScroll, scrollY]);
+
+  // Keep the playhead in view while playing.
+  useEffect(() => {
+    if (!status.playing) return;
+    const x = (status.position - view.start) / view.fpp;
+    if (x > size.w * 0.9 || x < 0) setView({ start: Math.max(0, status.position - size.w * 0.1 * view.fpp) });
+  }, [status.position, status.playing, size.w, view.start, view.fpp, setView]);
+
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c || !project) return;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = Math.round(size.w * dpr);
+    c.height = Math.round(size.h * dpr);
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const p = loopPreview ? { ...project, loop_range: loopPreview, loop_enabled: true } : project;
+    drawTimeline(ctx, { project: p, view, width: size.w, height: size.h, scrollY, position: status.position, peaks, selectedClip, preview });
+  }, [project, view, size, scrollY, status.position, peaks, peaksTick, selectedClip, preview, loopPreview]);
+
+  if (!project) return <div className={s.empty}>{S.noProject}</div>;
+
+  const step = snapFrames(snap, project);
+  const point = (e: React.PointerEvent | React.MouseEvent) => {
+    const r = canvas.current!.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top;
+    return { x, y, cy: y < RULER ? y : y + scrollY };
+  };
+
+  const onPointerDown = async (e: React.PointerEvent) => {
+    if (e.button === 1 || (e.button === 0 && e.altKey)) {
+      drag.current = { kind: "pan", x0: e.clientX, start: view.start };
+      canvas.current!.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (e.button !== 0) return;
+    const { x, cy } = point(e);
+    const hit = hitTest(project, view, x, cy);
+    canvas.current!.setPointerCapture(e.pointerId);
+    const frame = xToFrame(x, view);
+    switch (hit.kind) {
+      case "ruler":
+        drag.current = { kind: "ruler", x0: x, f0: snapTo(frame, step), moved: false };
+        break;
+      case "lane":
+        select(null, project.tracks[hit.track].id);
+        run("transport.locate", { frame: snapTo(frame, step) });
+        break;
+      case "clip": {
+        const c = project.tracks[hit.track].clips.find((c) => c.id === hit.clipId)!;
+        select(c.id, project.tracks[hit.track].id);
+        drag.current = { kind: "move", clipId: c.id, drum: false, x0: x, start: c.start, track: hit.track };
+        break;
+      }
+      case "drum":
+      case "drum-end": {
+        const d = project.tracks[hit.track].drums.find((d) => d.id === hit.clipId)!;
+        select(d.id, project.tracks[hit.track].id);
+        drag.current = hit.kind === "drum" ? { kind: "move", clipId: d.id, drum: true, x0: x, start: d.start, track: hit.track } : { kind: "bars", clipId: d.id };
+        break;
+      }
+      case "clip-start":
+      case "clip-end": {
+        const c = project.tracks[hit.track].clips.find((c) => c.id === hit.clipId)!;
+        select(c.id, project.tracks[hit.track].id);
+        drag.current = { kind: "trim", clipId: c.id, edge: hit.kind === "clip-start" ? "start" : "end", mediaLength: Number.POSITIVE_INFINITY };
+        const len = await mediaLength(c.media);
+        if (drag.current?.kind === "trim") drag.current.mediaLength = len;
+        break;
+      }
+      case "fade-in":
+      case "fade-out":
+        select(hit.clipId, project.tracks[hit.track].id);
+        drag.current = { kind: "fade", clipId: hit.clipId, which: hit.kind === "fade-in" ? "in" : "out" };
+        break;
+      default:
+        select(null);
+    }
+  };
+
+  const findClip = (id: number) => {
+    for (const [ti, t] of project.tracks.entries()) {
+      const c = t.clips.find((c) => c.id === id);
+      if (c) return { c, ti };
+    }
+    return null;
+  };
+  const findDrum = (id: number) => {
+    for (const [ti, t] of project.tracks.entries()) {
+      const d = t.drums.find((d) => d.id === id);
+      if (d) return { d, ti };
+    }
+    return null;
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    const { x, y, cy } = point(e);
+    if (!d) {
+      const hit = hitTest(project, view, x, cy);
+      const cur = { "clip-start": "ew-resize", "clip-end": "ew-resize", "drum-end": "ew-resize", "fade-in": "crosshair", "fade-out": "crosshair", clip: "grab", drum: "grab" } as Record<string, string>;
+      canvas.current!.style.cursor = cur[hit.kind] ?? "default";
+      return;
+    }
+    const frame = xToFrame(x, view);
+    switch (d.kind) {
+      case "pan":
+        setView({ start: Math.max(0, d.start - (e.clientX - d.x0) * view.fpp) });
+        break;
+      case "ruler": {
+        if (Math.abs(x - d.x0) > 4) d.moved = true;
+        if (d.moved) {
+          const f = snapTo(frame, step);
+          setLoopPreview({ start: Math.min(d.f0, f), end: Math.max(d.f0, f) });
+        }
+        break;
+      }
+      case "move": {
+        const start = dragMove(d.start, (x - d.x0) * view.fpp, step);
+        const ti = trackAt(Math.max(RULER, y < RULER ? RULER : cy), view, project.tracks.length);
+        setPreview({ clipId: d.clipId, start, track: ti >= 0 ? ti : d.track });
+        break;
+      }
+      case "trim": {
+        const f = findClip(d.clipId);
+        if (!f) break;
+        const r = dragTrim(f.c, d.mediaLength, d.edge, frame, step);
+        setPreview({ clipId: d.clipId, start: r.start, end: r.end });
+        break;
+      }
+      case "fade": {
+        const f = findClip(d.clipId);
+        if (!f) break;
+        const len = dragFade(f.c, d.which, frame);
+        setPreview(d.which === "in" ? { clipId: d.clipId, fadeIn: len } : { clipId: d.clipId, fadeOut: len });
+        break;
+      }
+      case "bars": {
+        const f = findDrum(d.clipId);
+        if (!f) break;
+        setPreview({ clipId: d.clipId, bars: dragDrumBars(project, f.d, frame, framesPerBar(project)) });
+        break;
+      }
+    }
+  };
+
+  const onPointerUp = (e: React.PointerEvent) => {
+    const d = drag.current;
+    drag.current = null;
+    const pv = preview;
+    setPreview(null);
+    canvas.current?.releasePointerCapture(e.pointerId);
+    if (!d) return;
+    if (d.kind === "ruler") {
+      if (d.moved && loopPreview && loopPreview.end > loopPreview.start) run("transport.loop", { ...loopPreview, enabled: true });
+      else if (!d.moved) run("transport.locate", { frame: d.f0 });
+      setLoopPreview(null);
+      return;
+    }
+    if (!pv) return;
+    if (d.kind === "move") {
+      const track = pv.track !== undefined ? project.tracks[pv.track]?.id : undefined;
+      const origTrack = project.tracks[d.track].id;
+      if (pv.start !== d.start || (track !== undefined && track !== origTrack)) {
+        run(d.drum ? "drums.move" : "clip.move", { clip_id: d.clipId, start: pv.start, track_id: track });
+      }
+    } else if (d.kind === "trim" && pv.start !== undefined && pv.end !== undefined) {
+      const f = findClip(d.clipId);
+      if (f && (pv.start !== f.c.start || pv.end !== f.c.start + f.c.length)) run("clip.trim", { clip_id: d.clipId, start: pv.start, end: pv.end });
+    } else if (d.kind === "fade") {
+      run("clip.set", d.which === "in" ? { clip_id: d.clipId, fade_in: pv.fadeIn } : { clip_id: d.clipId, fade_out: pv.fadeOut });
+    } else if (d.kind === "bars" && pv.bars) {
+      const f = findDrum(d.clipId);
+      if (f && pv.bars !== f.d.bars) run("drums.set", { clip_id: d.clipId, bars: pv.bars });
+    }
+  };
+
+  const onDoubleClick = (e: React.MouseEvent) => {
+    const { x, cy } = point(e);
+    const hit = hitTest(project, view, x, cy);
+    if (hit.kind === "clip") run("clip.split", { clip_id: hit.clipId, at: snapTo(xToFrame(x, view), step) });
+    if (hit.kind === "drum") setPanel("drums");
+  };
+
+  const onWheel = (e: React.WheelEvent) => {
+    const { x } = point(e);
+    if (e.ctrlKey || e.metaKey) {
+      setView(zoomAt(view, x, e.deltaY > 0 ? 1.2 : 1 / 1.2));
+    } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      const d = e.deltaX || e.deltaY;
+      setView({ start: Math.max(0, view.start + d * view.fpp) });
+    } else {
+      setScrollY(Math.min(maxScroll, Math.max(0, scrollY + e.deltaY)));
+    }
+  };
+
+  const addTrack = async (drums: boolean) => {
+    if (drums) {
+      const r = await run<{ track_id: number }>("track.add", { name: "Drums", input: null });
+      if (!r) return;
+      const bar = framesPerBar(project);
+      const c = await run<{ clip_id: number }>("drums.add", { track_id: r.track_id, start: Math.round(Math.floor(status.position / bar) * bar), bars: 2 });
+      if (c) {
+        select(c.clip_id, r.track_id);
+        setPanel("drums");
+      }
+    } else {
+      const r = await run<{ track_id: number }>("track.add", { name: `Track ${project.tracks.length + 1}`, input: 0 });
+      if (r) select(null, r.track_id);
+    }
+  };
+
+  return (
+    <div className={s.arrange}>
+      <div className={s.headers}>
+        <div className={s.headerRuler}>
+          <button className={cx(s.btn, s.small)} onClick={() => addTrack(false)}>
+            {S.addTrack}
+          </button>
+          <button className={cx(s.btn, s.small)} onClick={() => addTrack(true)}>
+            {S.addDrums}
+          </button>
+        </div>
+        <div style={{ transform: `translateY(${-scrollY}px)` }} onWheel={(e) => setScrollY(Math.min(maxScroll, Math.max(0, scrollY + e.deltaY)))}>
+          {project.tracks.map((t, i) => (
+            <TrackHeader key={t.id} t={t} index={i} />
+          ))}
+        </div>
+      </div>
+      <div className={s.timelineWrap} ref={wrap} style={{ background: THEME.bg }}>
+        <canvas
+          ref={canvas}
+          className={s.canvas}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onDoubleClick={onDoubleClick}
+          onWheel={onWheel}
+          onContextMenu={(e) => e.preventDefault()}
+        />
+      </div>
+    </div>
+  );
+}

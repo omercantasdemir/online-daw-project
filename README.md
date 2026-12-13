@@ -55,7 +55,10 @@ docs/     Architecture and protocol notes
 The engine works: device list, live monitoring, recording, playback with mixer and loop, metronome, clip edits
 with undo, insert effects (EQ, gate, delay, reverb, cab IR), drum grid, latency calibration, import with
 resampling, bounce to WAV, and the WebSocket API the web UI uses (`daw-engine serve`). See
-[engine/README.md](engine/README.md) and [docs/protocol.md](docs/protocol.md). Next: the web UI.
+[engine/README.md](engine/README.md) and [docs/protocol.md](docs/protocol.md).
+
+The web UI works against it (and against a built-in demo engine): timeline with waveforms and drum clips, mixer,
+effects, drum grid editor, devices and projects. See [web/README.md](web/README.md).
 
 ## License
 

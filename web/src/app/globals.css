@@ -1,0 +1,33 @@
+:root {
+  --bg: #15171c;
+  --panel: #1c1f25;
+  --line: #2b3039;
+  --text: #e8ecf1;
+  --muted: #8b95a1;
+  --btn: #262a32;
+  --btn-hover: #30353f;
+  --accent: #4f9cf9;
+  --rec: #e5484d;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  overflow: hidden;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+}

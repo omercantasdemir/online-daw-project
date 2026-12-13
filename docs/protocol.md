@@ -59,6 +59,8 @@ Every request has an `id` (number, unique per connection) and a `cmd`. The engin
 | `fx.remove` | `track_id`, `index` | – |
 | `fx.move` | `track_id`, `from`, `to` | – |
 | `media.import` | `path` (WAV on the engine's machine), `track_id` (optional), `start` | `{track_id, clip_id}`; other sample rates are resampled |
+| `media.add` | `path` (WAV on the engine's machine) | `{media, frames}`: copied into `media/` (resampled if needed) without a clip, e.g. a cab IR or a drum sample |
+| `media.info` | `media` | `{media, frames, channels, sample_rate}` (files the project uses) |
 | `media.peaks` | `media`, `frames_per_peak` (16 … 2²⁰), `from`, `to` (optional) | `{media, frames_per_peak, from, channels, peaks}` |
 | `edit.undo` / `edit.redo` | – | `{done}` |
 | `render.bounce` | `path`, `tail_seconds` | `{path, frames}` |

@@ -314,6 +314,23 @@ impl Engine {
         self.pool.get(name).map(|b| b.frames() as u64)
     }
 
+    /// Frames, channels and rate of a loaded media file.
+    pub fn media_info(&self, name: &str) -> Result<serde_json::Value> {
+        let b = self
+            .pool
+            .get(name)
+            .ok_or_else(|| anyhow!("no media {name} in this project"))?;
+        Ok(
+            serde_json::json!({"media": name, "frames": b.frames(), "channels": b.channel_count(), "sample_rate": b.sample_rate}),
+        )
+    }
+
+    /// Copies a WAV into `media/` (resampled if needed) without placing it anywhere, e.g. a cab
+    /// IR or a drum sample. Returns its media name and length.
+    pub fn add_media(&self, path: &Path) -> Result<(String, u64)> {
+        crate::media::import_wav(path, &media_dir(&self.dir), self.project.sample_rate)
+    }
+
     /// Waveform peaks of a media file (see `media::peaks`).
     pub fn peaks(
         &self,

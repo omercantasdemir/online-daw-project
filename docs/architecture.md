@@ -2,7 +2,7 @@
 
 ## Components
 
-- **Web UI**: Next.js + TypeScript, Zustand state, canvas timeline. Mirrors project state and sends every change
+- **Web UI** (`web/`, working): Next.js static export + TypeScript, Zustand state, canvas timeline. Mirrors project state and sends every change
   to the engine as a command. Never touches audio.
 - **Local engine**: Rust (`engine/`). Threads: real-time audio (no allocation, no locks), recording disk writer,
   control (WebSocket), sync (Google Drive).

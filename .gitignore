@@ -13,3 +13,6 @@ Thumbs.db
 *.wav
 *.flac
 !assets/**/*.wav
+# Web build helpers
+web/next-env.d.ts
+web/tsconfig.tsbuildinfo

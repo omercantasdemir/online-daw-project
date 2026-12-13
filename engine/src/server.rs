@@ -772,6 +772,15 @@ impl State {
                 let (t, c) = self.eng()?.import(&path, track, start)?;
                 json!({"track_id": t, "clip_id": c})
             }
+            "media.info" => {
+                let media = str_(a, "media")?;
+                self.eng()?.media_info(&media)?
+            }
+            "media.add" => {
+                let path = PathBuf::from(str_(a, "path")?);
+                let (media, frames) = self.eng()?.add_media(&path)?;
+                json!({"media": media, "frames": frames})
+            }
             "media.peaks" => {
                 let media = str_(a, "media")?;
                 let fpp = opt(a, "frames_per_peak", u64_)?.unwrap_or(1024) as usize;
@@ -1099,6 +1108,13 @@ mod tests {
         assert_eq!(t["fx"][0]["low_db"], 1.0);
         assert_eq!(t["drums"][0]["lanes"][0]["steps"][0], 120);
 
+        let media = p["project"]["tracks"][0]["clips"]
+            .as_array()
+            .map(|v| v.len())
+            .unwrap_or(0);
+        assert_eq!(media, 0);
+        let r = c.call("media.info", json!({"media": "nope.wav"}), &mut ev);
+        assert_eq!(r["ok"], false);
         let r = c.call("edit.undo", json!({}), &mut ev);
         assert_eq!(r["result"]["done"], true);
         let r = c.call(
