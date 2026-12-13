@@ -104,8 +104,8 @@ impl Fft {
     pub fn process(&self, x: &mut [C32], inverse: bool) {
         let n = self.n;
         debug_assert_eq!(x.len(), n);
-        for i in 0..n {
-            let j = self.rev[i] as usize;
+        for (i, &r) in self.rev.iter().enumerate() {
+            let j = r as usize;
             if j > i {
                 x.swap(i, j);
             }
