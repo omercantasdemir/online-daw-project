@@ -34,7 +34,16 @@ daw-engine render songs/riff riff.wav
 daw-engine nam amp.nam di.wav out.wav                # run a DI through an amp model offline
 daw-engine calibrate songs/riff --input 0           # loopback cable out → in 0: measures round-trip latency
 daw-engine serve --open                              # the web UI's engine; opens its page with the pairing code
+daw-engine render songs/riff riff.mp3 --kbps 320     # MP3 export (LAME)
+daw-engine drive login                               # Google Drive: sign in once in the browser
+daw-engine drive push songs/riff                     # upload (media once, project.json as a new revision)
+daw-engine drive list                                # projects on Drive, with their ids
+daw-engine drive pull <id> songs/riff-copy
 ```
+
+Drive sync needs a Google OAuth client of your own: in Google Cloud, create a project, enable the Drive API,
+create an OAuth client of type "Desktop app" and save its JSON as `drive-client.json` in the engine's config
+folder (`daw-engine drive status` prints where). The sign-in is kept as `drive-token.json` next to it.
 
 Pick devices with `--in <id>` / `--out <id>` (ids from `devices`), a host with `--host asio`, and the buffer with
 `--buffer 64|128|256`. Monitoring adds one buffer on top of the driver's own latency; on ASIO at 128 frames /
@@ -52,12 +61,13 @@ Pick devices with `--in <id>` / `--out <id>` (ids from `devices`), a host with `
 | `recorder` | Disk thread: one mono WAV per armed track, renamed to its content hash |
 | `engine` | Control side: edits, undo, transport, mixer, saving, adding takes |
 | `device` | cpal streams (input → queue → output callback → renderer) |
-| `render` | Offline bounce |
+| `render` | Offline bounce to WAV or MP3 |
 | `fx` / `fft` | Insert effects: gain, 3-band EQ, gate, delay, reverb, cab IR (partitioned FFT convolution) |
 | `nam` | Neural Amp Modeler models (WaveNet incl. gated, LSTM), checked against a reference in `tests/` |
 | `drums` | Built-in synth kit, step patterns compiled into timed hits |
 | `calib` | Round-trip latency from chirps through a loopback cable |
 | `server` / `ws` | WebSocket API for the web UI (pairing, origin check, commands, 20 Hz events) |
+| `drive` | Google Drive sync (OAuth with PKCE, resumable uploads, `drive.file` scope) |
 
 Rules the audio thread keeps: no allocation, no locks, no freeing. Edits build a new session on the control thread
 and swap it in through a lock-free queue; the old one comes back to be dropped there.
@@ -68,5 +78,5 @@ make up for the interface's round-trip latency (measured calibration comes later
 
 ## Not built yet
 
-MP3 export, Google Drive sync, a tray icon (the engine has a local page with the pairing code instead). Open
-questions are marked `QUESTION:` in the code.
+A tray icon (the engine has a local page with the pairing code instead, `serve --open`). Open questions are
+marked `QUESTION:` in the code.

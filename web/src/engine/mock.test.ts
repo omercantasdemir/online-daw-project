@@ -60,4 +60,31 @@ describe("mock engine", () => {
     const peaks = await m.request<{ peaks: number[] }>("media.peaks", { media: "demo-guitar.wav", frames_per_peak: 4096 });
     expect(peaks.peaks.length).toBe(Math.ceil((48000 * 8) / 4096) * 2);
   });
+
+  it("signs in to Drive, pushes, lists and pulls (answers come as drive events)", async () => {
+    const { m, events } = await setup();
+    const drive = () => events.filter((e) => e.event === "drive");
+    const wait = () => new Promise((r) => setTimeout(r, 1));
+
+    expect(await m.request("drive.status")).toMatchObject({ client: true, signed_in: false });
+    await expect(m.request("drive.push")).rejects.toThrow(/not signed in/);
+    expect(await m.request("drive.login")).toEqual({ started: "login" });
+    await expect(m.request("drive.list")).rejects.toThrow(/busy|not signed in/);
+    await wait();
+    expect(drive().at(-1)).toMatchObject({ op: "login", ok: true, status: { signed_in: true, busy: null } });
+
+    await m.request("drive.push");
+    await wait();
+    expect(drive().at(-1)).toMatchObject({ op: "push", ok: true, status: { linked: true } });
+
+    await m.request("drive.list");
+    await wait();
+    const list = drive().at(-1);
+    expect(list).toMatchObject({ op: "list" });
+    expect(list?.event === "drive" && list.op === "list" && list.result?.map((f) => f.name)).toContain("Demo");
+
+    await m.request("drive.pull", { id: "d1", path: "/demo/Old song" });
+    await wait();
+    expect(drive().at(-1)).toMatchObject({ op: "pull", ok: true, result: { path: "/demo/Old song" } });
+  });
 });

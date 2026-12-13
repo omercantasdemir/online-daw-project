@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { type Conn, EngineError, WsConn } from "@/engine/conn";
 import { MockEngine } from "@/engine/mock";
-import type { EngineEvent, Meters, Peaks, Project, Status } from "@/engine/protocol";
+import type { DriveProject, DriveStatus, EngineEvent, Meters, Peaks, Project, Status } from "@/engine/protocol";
 import { MeterBallistics, type Snap } from "@/lib/audio-math";
 import { PeaksCache } from "@/lib/peaks-cache";
 import type { View } from "@/timeline/geometry";
@@ -56,6 +56,8 @@ export interface DawState {
   panel: Panel;
   peaks: PeaksCache | null;
   peaksTick: number;
+  drive: DriveStatus | null;
+  driveProjects: DriveProject[] | null;
 
   connect(kind: "engine" | "mock", url?: string): Promise<void>;
   pair(code: string): Promise<void>;
@@ -127,6 +129,17 @@ export const useDaw = create<DawState>((set, get) => {
       case "notice":
         get().notify(e.level, e.text);
         break;
+      case "drive":
+        set({ drive: e.status });
+        if (!e.ok) break; // the engine also sends the error as a notice
+        if (e.op === "login") get().notify("info", S.driveSignedIn);
+        if (e.op === "list" && e.result) set({ driveProjects: e.result });
+        if (e.op === "push" && e.result) get().notify("info", `Pushed to Drive: ${e.result.uploaded} file(s) uploaded, ${e.result.already_there} already there`);
+        if (e.op === "pull" && e.result) {
+          get().notify("info", `Pulled into ${e.result.path} (${e.result.downloaded} file(s))`);
+          void get().run("project.open", { path: e.result.path });
+        }
+        break;
     }
   };
 
@@ -178,10 +191,12 @@ export const useDaw = create<DawState>((set, get) => {
     panel: "mixer",
     peaks: null,
     peaksTick: 0,
+    drive: null,
+    driveProjects: null,
 
     async connect(kind, url) {
       get().conn?.close();
-      set({ connState: "connecting", lastError: null, meters: newMeters(), project: null, conn: null });
+      set({ connState: "connecting", lastError: null, meters: newMeters(), project: null, conn: null, drive: null, driveProjects: null });
       if (kind === "mock") {
         const m = new MockEngine();
         attach(m);
@@ -228,7 +243,7 @@ export const useDaw = create<DawState>((set, get) => {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = null;
       const c = get().conn;
-      set({ conn: null, connState: "idle", project: null, status: emptyStatus });
+      set({ conn: null, connState: "idle", project: null, status: emptyStatus, drive: null, driveProjects: null });
       c?.close();
     },
 

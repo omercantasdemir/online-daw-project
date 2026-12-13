@@ -64,9 +64,20 @@ Every request has an `id` (number, unique per connection) and a `cmd`. The engin
 | `media.peaks` | `media`, `frames_per_peak` (16 … 2²⁰), `from`, `to` (optional) | `{media, frames_per_peak, from, channels, peaks}` |
 | `edit.undo` / `edit.redo` | – | `{done}` |
 | `render.bounce` | `path` (`.wav`, or `.mp3`), `tail_seconds`, `mp3_kbps` (128 / 160 / 192 / 224 / 256 / 320, default 256) | `{path, frames}` |
+| `drive.status` | – | `{client, signed_in, busy, linked, config_dir}` |
+| `drive.login` | – | `{started: "login"}`; opens Google's sign-in page in the default browser |
+| `drive.logout` | – | the new `drive.status` |
+| `drive.push` | – | `{started: "push"}`; saves, then uploads the open project |
+| `drive.list` | – | `{started: "list"}` |
+| `drive.pull` | `id` (from the list), `path`, `replace` (optional, to overwrite a project folder) | `{started: "pull"}` |
 
 Faders (`track.set` with `volume_db` / `pan`, `master.set`) apply at once and aren't undoable; everything else
 that changes the project is one undo step.
+
+Drive commands only start a job (one at a time; another fails with "Drive is busy"). Its end comes as a `drive`
+event. Projects live under "DAW Projects/<name>/" in your Drive: `project.json` plus `media/`. Media files are
+named by their content, so each is uploaded once; `project.json` is updated in place, so Drive's version history
+keeps every pushed version. The engine asks for the `drive.file` scope: it can only see files it created.
 
 ## Engine → UI
 
@@ -78,6 +89,7 @@ Pushed without an `id`, as `{"event": …, …}`.
 | `status` | 20 times a second while playing, on change otherwise | `position`, `playing`, `recording`, `can_undo`, `can_redo`, `input_xruns`, `record_dropped`, `audio` (`IoInfo` or null), `project_path` |
 | `meters` | 20 times a second | `master: [l, r]`, `tracks: [peak…]` (project track order), `inputs: [peak…]` (linear 0…1+, peak since the last message) |
 | `notice` | something went wrong in the background | `level` (`info`/`warn`/`error`), `text` |
+| `drive` | a Drive job ended | `op` (`login`/`push`/`list`/`pull`), `ok`, `result` (push: `{uploaded, already_there}`, list: `[{id, name}]`, pull: `{path, downloaded}`), `error` (also sent as a `notice`), `status` (as `drive.status`) |
 
 The UI never edits its copy of the project by itself: it sends a command and redraws from the next `project`
 event. For drags, draw the preview locally and send one `clip.move` on drop.

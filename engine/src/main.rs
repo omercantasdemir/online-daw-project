@@ -1,7 +1,7 @@
 //! `daw-engine` command line: test the audio path and work with projects before the web UI exists.
 
 use anyhow::{Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use daw_engine::device::{AudioIo, IoConfig, list_devices};
 use daw_engine::media::{AudioBuffer, import_wav};
 use daw_engine::project::{Clip, media_dir};
@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
     about = "Local audio engine for the online DAW"
 )]
 struct Cli {
+    /// With no command: on Windows, run the engine in the tray (what double-clicking does)
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Args, Clone, Default)]
@@ -35,6 +36,22 @@ struct Io {
     /// Frames per buffer (e.g. 64, 128, 256)
     #[arg(long)]
     buffer: Option<u32>,
+}
+
+#[derive(Subcommand)]
+enum DriveCmd {
+    /// Show whether the OAuth client is set up and you're signed in
+    Status,
+    /// Sign in with Google in the browser
+    Login,
+    /// Forget the saved sign-in
+    Logout,
+    /// Upload a project (media once, project.json as a new revision)
+    Push { dir: PathBuf },
+    /// List the projects on Drive
+    List,
+    /// Download a project by the id `list` shows
+    Pull { id: String, dir: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -119,6 +136,14 @@ enum Cmd {
         /// Open the engine's page (pairing code, status) in the browser
         #[arg(long)]
         open: bool,
+        /// Keep running as a tray icon (Windows)
+        #[arg(long)]
+        tray: bool,
+    },
+    /// Google Drive sync (projects under "DAW Projects" in your Drive)
+    Drive {
+        #[command(subcommand)]
+        cmd: DriveCmd,
     },
     /// Run a WAV through a Neural Amp Modeler model (.nam) offline
     Nam {
@@ -245,9 +270,49 @@ fn print_io(io: &AudioIo) {
     );
 }
 
+fn serve_options(
+    project: Option<PathBuf>,
+    port: u16,
+    open: bool,
+    extra_origins: Vec<String>,
+    io: Option<IoConfig>,
+) -> daw_engine::server::ServeOptions {
+    let mut origins: Vec<String> = daw_engine::server::DEFAULT_ORIGINS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    origins.extend(extra_origins);
+    daw_engine::server::ServeOptions {
+        port,
+        open_page: open,
+        allow_origins: origins,
+        project,
+        io,
+        config_dir: daw_engine::server::config_dir(),
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    match cli.cmd {
+    let Some(cmd) = cli.cmd else {
+        #[cfg(windows)]
+        {
+            let opts = serve_options(
+                None,
+                daw_engine::server::DEFAULT_PORT,
+                true,
+                Vec::new(),
+                None,
+            );
+            return daw_engine::tray::run_double_clicked(opts);
+        }
+        #[cfg(not(windows))]
+        {
+            Cli::command().print_help()?;
+            return Ok(());
+        }
+    };
+    match cmd {
         Cmd::Devices { json } => {
             let d = list_devices();
             if json {
@@ -466,20 +531,64 @@ fn main() -> Result<()> {
             allow_origin,
             audio,
             open,
+            tray,
         } => {
-            let mut origins: Vec<String> = daw_engine::server::DEFAULT_ORIGINS
-                .iter()
-                .map(|s| s.to_string())
-                .collect();
-            origins.extend(allow_origin);
-            daw_engine::server::serve(daw_engine::server::ServeOptions {
-                port,
-                open_page: open,
-                allow_origins: origins,
+            let opts = serve_options(
                 project,
-                io: audio.then(|| io_config(&io, 48_000, false)),
-                config_dir: daw_engine::server::config_dir(),
-            })?;
+                port,
+                open || tray,
+                allow_origin,
+                audio.then(|| io_config(&io, 48_000, false)),
+            );
+            if tray {
+                daw_engine::tray::run(opts)?;
+            } else {
+                daw_engine::server::serve(opts)?;
+            }
+        }
+        Cmd::Drive { cmd } => {
+            let cfg = daw_engine::server::config_dir();
+            let mut d =
+                daw_engine::drive::Drive::new(&cfg, daw_engine::drive::Endpoints::default());
+            match cmd {
+                DriveCmd::Status => {
+                    println!("config folder: {}", cfg.display());
+                    match d.client() {
+                        Ok(_) => println!("OAuth client: set up"),
+                        Err(e) => println!("OAuth client: {e}"),
+                    }
+                    println!("signed in: {}", if d.signed_in() { "yes" } else { "no" });
+                }
+                DriveCmd::Login => {
+                    d.login(|url| {
+                        println!(
+                            "Opening the Google sign-in page. If nothing opens, go to:\n{url}"
+                        );
+                        daw_engine::server::open_in_browser(url);
+                    })?;
+                    println!("Signed in.");
+                }
+                DriveCmd::Logout => {
+                    d.sign_out()?;
+                    println!("Signed out.");
+                }
+                DriveCmd::Push { dir } => {
+                    let (up, have) = d.push(&dir)?;
+                    println!("Pushed: {up} media file(s) uploaded, {have} already there.");
+                }
+                DriveCmd::List => {
+                    for (id, name) in d.list()? {
+                        println!("{id}  {name}");
+                    }
+                }
+                DriveCmd::Pull { id, dir } => {
+                    let got = d.pull(&id, &dir)?;
+                    println!(
+                        "Pulled into {} ({got} media file(s) downloaded).",
+                        dir.display()
+                    );
+                }
+            }
         }
         Cmd::Nam {
             model,

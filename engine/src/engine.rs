@@ -2,9 +2,6 @@
 //!
 //! The engine is the source of truth: the web UI sends it commands and mirrors what it reports.
 //
-// QUESTION: Google Drive sync needs an OAuth client of your own (Google Cloud project with the
-// `drive.file` scope, desktop-app client id). Not started until that exists.
-
 use crate::drums::Kit;
 use crate::edit::History;
 use crate::fx::FxParams;

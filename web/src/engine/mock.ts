@@ -6,6 +6,8 @@ import { EngineError } from "./conn";
 import {
   type Clip,
   type DeviceInfo,
+  type DriveEvent,
+  type DriveStatus,
   type DrumClip,
   type DrumLane,
   type EngineEvent,
@@ -112,6 +114,8 @@ export class MockEngine implements Conn {
   private recordStart = 0;
   private takes = 0;
   private media: Record<string, number> = { ...MEDIA_LEN };
+  private drive: DriveStatus = { client: true, signed_in: false, busy: null, linked: false, config_dir: "/demo/.config/daw-engine" };
+  private driveFiles: { id: string; name: string }[] = [{ id: "d1", name: "Old song" }];
   /** Auto-advance the clock with a timer (off in tests, which call `tick`). */
   constructor(private autoTick = true) {}
 
@@ -138,6 +142,17 @@ export class MockEngine implements Conn {
     this.status.can_redo = this.redo.length > 0;
     this.emit({ event: "project", rev: this.rev, path: this.status.project_path, project: structuredClone(this.project) });
     this.emitStatus();
+  }
+  /** Pretend Drive job: answers as a `drive` event a moment later, like the engine. */
+  private driveJob(op: DriveStatus["busy"] & string, run: () => unknown) {
+    if (this.drive.busy) throw new EngineError(`Drive is busy (${this.drive.busy})`);
+    this.drive.busy = op;
+    setTimeout(() => {
+      this.drive.busy = null;
+      const result = run();
+      this.emit({ event: "drive", op, ok: true, result, status: { ...this.drive } } as DriveEvent);
+    }, this.autoTick ? 400 : 0);
+    return { started: op };
   }
   private emitStatus() {
     this.emit({ event: "status", ...this.status });
@@ -527,6 +542,32 @@ export class MockEngine implements Conn {
       }
       case "render.bounce":
         return { path: a.path, frames: p.sample_rate * 10 };
+      case "drive.status":
+        return { ...this.drive };
+      case "drive.login":
+        return this.driveJob("login", () => {
+          this.drive.signed_in = true;
+          return null;
+        });
+      case "drive.logout":
+        this.drive.signed_in = false;
+        return { ...this.drive };
+      case "drive.push":
+        if (!this.drive.signed_in) throw new EngineError("not signed in to Google Drive");
+        return this.driveJob("push", () => {
+          this.drive.linked = true;
+          if (!this.driveFiles.some((f) => f.name === p.name)) this.driveFiles.push({ id: `d${this.driveFiles.length + 1}`, name: p.name });
+          return { uploaded: Object.keys(this.media).length, already_there: 0 };
+        });
+      case "drive.list":
+        if (!this.drive.signed_in) throw new EngineError("not signed in to Google Drive");
+        return this.driveJob("list", () => this.driveFiles.map((f) => ({ ...f })));
+      case "drive.pull": {
+        if (!this.drive.signed_in) throw new EngineError("not signed in to Google Drive");
+        const path = String(a.path ?? "");
+        if (!path) throw new EngineError("missing `path`");
+        return this.driveJob("pull", () => ({ path, downloaded: 0 }));
+      }
       default:
         throw new EngineError(`unknown command \`${cmd}\``);
     }

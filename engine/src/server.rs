@@ -67,7 +67,7 @@ pub fn config_dir() -> PathBuf {
 
 /// 64 unpredictable bits from the standard library's randomly keyed SipHash (seeded from the
 /// OS). Enough for local pairing tokens; kept dependency-free on purpose (decided 2026-12-13).
-fn random_u64() -> u64 {
+pub fn random_u64() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(
@@ -166,6 +166,11 @@ struct State {
     last_status: String,
     last_push: Instant,
     page: SharedPage,
+    /// A Google Drive job running in the background: (what, its answer).
+    drive_job: Option<(
+        String,
+        std::sync::mpsc::Receiver<std::result::Result<Value, String>>,
+    )>,
 }
 
 fn read_json(path: &Path) -> Value {
@@ -250,6 +255,7 @@ impl State {
             last_status: String::new(),
             last_push: Instant::now(),
             page,
+            drive_job: None,
         }
     }
 
@@ -405,9 +411,63 @@ impl State {
         }
     }
 
+    /// Starts a Drive job on its own thread; its end arrives as a `drive` event.
+    fn drive_job(
+        &mut self,
+        op: &str,
+        job: impl FnOnce(&mut crate::drive::Drive) -> Result<Value> + Send + 'static,
+    ) -> Result<Value> {
+        if let Some((busy, _)) = &self.drive_job {
+            bail!("Drive is busy ({busy})");
+        }
+        let cfg = self.cfg_dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut d = crate::drive::Drive::new(&cfg, crate::drive::Endpoints::default());
+            let _ = tx.send(job(&mut d).map_err(|e| format!("{e:#}")));
+        });
+        self.drive_job = Some((op.to_string(), rx));
+        Ok(json!({"started": op}))
+    }
+
+    fn drive_status(&self) -> Value {
+        let d = crate::drive::Drive::new(&self.cfg_dir, crate::drive::Endpoints::default());
+        json!({
+            "client": d.client().is_ok(),
+            "signed_in": d.signed_in(),
+            "busy": self.drive_job.as_ref().map(|j| j.0.clone()),
+            "linked": self.dir.as_ref().is_some_and(|p| p.join(".drive.json").exists()),
+            "config_dir": self.cfg_dir,
+        })
+    }
+
+    fn poll_drive(&mut self) {
+        let Some((op, rx)) = &self.drive_job else {
+            return;
+        };
+        let done = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the Drive job stopped".into()),
+        };
+        let op = op.clone();
+        self.drive_job = None;
+        let mut ev = json!({"event": "drive", "op": op, "ok": done.is_ok()});
+        match done {
+            Ok(v) => ev["result"] = v,
+            Err(e) => {
+                self.notice("error", &format!("Google Drive ({op}): {e}"));
+                ev["error"] = json!(e);
+            }
+        }
+        ev["status"] = self.drive_status();
+        self.broadcast(&ev.to_string());
+    }
+
     /// Runs ~every 20 ms: keeps the engine going and pushes events.
     fn tick(&mut self) {
         self.update_page();
+        self.poll_drive();
         if let Some(r) = self.idle.as_mut() {
             r.process(&[], 0, &mut [], 2);
         }
@@ -876,6 +936,55 @@ impl State {
                 let kbps = opt(a, "mp3_kbps", u32_)?.unwrap_or(256);
                 json!({"path": path, "frames": self.eng()?.bounce(&path, tail, kbps)?})
             }
+            "drive.status" => self.drive_status(),
+            "drive.login" => self.drive_job("login", |d| {
+                d.client()?;
+                d.login(open_in_browser)?;
+                Ok(Value::Null)
+            })?,
+            "drive.logout" => {
+                crate::drive::Drive::new(&self.cfg_dir, crate::drive::Endpoints::default())
+                    .sign_out()?;
+                self.drive_status()
+            }
+            "drive.push" => {
+                let dir = self
+                    .dir
+                    .clone()
+                    .ok_or_else(|| anyhow!("open a project first"))?;
+                self.eng()?.save_now();
+                self.drive_job("push", move |d| {
+                    let (uploaded, already) = d.push(&dir)?;
+                    Ok(json!({"uploaded": uploaded, "already_there": already}))
+                })?
+            }
+            "drive.list" => self.drive_job("list", |d| {
+                let list: Vec<Value> = d
+                    .list()?
+                    .into_iter()
+                    .map(|(id, name)| json!({"id": id, "name": name}))
+                    .collect();
+                Ok(json!(list))
+            })?,
+            "drive.pull" => {
+                let folder = str_(a, "id")?;
+                let dest = PathBuf::from(str_(a, "path")?);
+                if self.dir.as_deref() == Some(dest.as_path()) {
+                    bail!("that project is open: pull into another folder");
+                }
+                if dest.join(crate::project::PROJECT_FILE).exists()
+                    && !opt(a, "replace", bool_)?.unwrap_or(false)
+                {
+                    bail!(
+                        "{} already has a project (pass replace to overwrite it)",
+                        dest.display()
+                    );
+                }
+                self.drive_job("pull", move |d| {
+                    let got = d.pull(&folder, &dest)?;
+                    Ok(json!({"path": dest, "downloaded": got}))
+                })?
+            }
             other => bail!("unknown command `{other}`"),
         })
     }
@@ -1251,6 +1360,20 @@ mod tests {
         assert!(root.join("mix.wav").exists());
         let r = c.call("project.recent", json!({}), &mut ev);
         assert_eq!(r["result"][0]["path"], json!(dir));
+
+        // Drive without an OAuth client: status says so, a push fails as a `drive` event.
+        let r = c.call("drive.status", json!({}), &mut ev);
+        assert_eq!(r["result"]["client"], false, "{r}");
+        assert_eq!(r["result"]["signed_in"], false);
+        let r = c.call("drive.push", json!({}), &mut ev);
+        assert_eq!(r["result"]["started"], "push", "{r}");
+        let d = c.wait_event(&ev, "drive", |_| true);
+        assert_eq!(d["ok"], false);
+        assert!(
+            d["error"].as_str().unwrap().contains("drive-client.json"),
+            "{d}"
+        );
+        assert_eq!(d["status"]["busy"], Value::Null);
 
         stop_tx.send(()).unwrap();
         server.join().unwrap();

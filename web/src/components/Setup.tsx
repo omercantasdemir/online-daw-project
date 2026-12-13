@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { DeviceInfo } from "@/engine/protocol";
+import type { DeviceInfo, DriveStatus } from "@/engine/protocol";
 import { useDaw } from "@/store";
 import { S } from "@/strings";
 import { cx } from "./cx";
@@ -158,6 +158,8 @@ export function Setup() {
         )}
       </div>
 
+      <DriveSection />
+
       <div className={s.section}>
         <span className={s.title}>{S.importWav}</span>
         <div className={s.row}>
@@ -190,6 +192,80 @@ export function Setup() {
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+function DriveSection() {
+  const drive = useDaw((st) => st.drive);
+  const list = useDaw((st) => st.driveProjects);
+  const project = useDaw((st) => st.project);
+  const path = useDaw((st) => st.path);
+  const run = useDaw((st) => st.run);
+  const [target, setTarget] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    run<DriveStatus>("drive.status").then((d) => d && useDaw.setState({ drive: d }));
+  }, [run, path]);
+
+  if (!drive) return null;
+  const busy = drive.busy != null;
+  // Pull next to the open project by default (same parent folder), named after the Drive folder.
+  const parent = path ? path.replace(/[\\/][^\\/]*$/, "") : "";
+  const dest = (id: string, name: string) => target[id] ?? (parent ? `${parent}/${name}` : "");
+
+  return (
+    <div className={s.section}>
+      <span className={s.title}>{S.drive}</span>
+      {!drive.client ? (
+        <span className={s.muted}>
+          {S.driveNoClient} <code>{drive.config_dir}</code>
+        </span>
+      ) : !drive.signed_in ? (
+        <div className={s.row}>
+          <button className={cx(s.btn, s.on)} disabled={busy} onClick={() => run("drive.login")}>
+            {S.driveSignIn}
+          </button>
+          {drive.busy === "login" && <span className={s.muted}>{S.driveWaiting}</span>}
+        </div>
+      ) : (
+        <>
+          <div className={s.row}>
+            <button className={cx(s.btn, s.on)} disabled={!project || busy} onClick={() => run("drive.push")}>
+              {drive.busy === "push" ? "…" : S.drivePush}
+            </button>
+            <button className={s.btn} disabled={busy} onClick={() => run("drive.list")}>
+              {drive.busy === "list" ? "…" : S.driveList}
+            </button>
+            <button className={s.btn} disabled={busy} onClick={() => run<DriveStatus>("drive.logout").then((d) => d && useDaw.setState({ drive: d, driveProjects: null }))}>
+              {S.driveSignOut}
+            </button>
+          </div>
+          <span className={s.muted}>
+            {S.driveSignedIn}
+            {drive.linked ? ` · ${S.driveLinked}` : ""}
+          </span>
+          {list && (
+            <div className={s.list}>
+              {list.length === 0 && <span className={s.muted}>—</span>}
+              {list.map((f) => (
+                <div key={f.id} className={s.row}>
+                  <span style={{ minWidth: 120 }}>{f.name}</span>
+                  <input
+                    className={s.input}
+                    value={dest(f.id, f.name)}
+                    placeholder={S.drivePullTo}
+                    onChange={(e) => setTarget({ ...target, [f.id]: e.target.value })}
+                  />
+                  <button className={s.btn} disabled={busy || !dest(f.id, f.name)} onClick={() => run("drive.pull", { id: f.id, path: dest(f.id, f.name) })}>
+                    {drive.busy === "pull" ? "…" : S.drivePull}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

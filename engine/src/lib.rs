@@ -14,6 +14,7 @@
 
 pub mod calib;
 pub mod device;
+pub mod drive;
 pub mod drums;
 pub mod edit;
 pub mod engine;
@@ -27,6 +28,7 @@ pub mod render;
 pub mod renderer;
 pub mod server;
 pub mod session;
+pub mod tray;
 pub mod ws;
 
 pub use engine::Engine;

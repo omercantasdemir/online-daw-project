@@ -117,11 +117,34 @@ export interface Peaks {
   peaks: number[];
 }
 
+export interface DriveStatus {
+  /** drive-client.json (the Google OAuth client) is in the engine's config folder. */
+  client: boolean;
+  signed_in: boolean;
+  /** The job running now, if any. */
+  busy: "login" | "push" | "list" | "pull" | null;
+  /** The open project has been pushed or pulled before. */
+  linked: boolean;
+  config_dir: string;
+}
+
+export interface DriveProject {
+  id: string;
+  name: string;
+}
+
+export type DriveEvent =
+  | { event: "drive"; op: "login"; ok: boolean; error?: string; status: DriveStatus; result?: null }
+  | { event: "drive"; op: "push"; ok: boolean; error?: string; status: DriveStatus; result?: { uploaded: number; already_there: number } }
+  | { event: "drive"; op: "list"; ok: boolean; error?: string; status: DriveStatus; result?: DriveProject[] }
+  | { event: "drive"; op: "pull"; ok: boolean; error?: string; status: DriveStatus; result?: { path: string; downloaded: number } };
+
 export type EngineEvent =
   | { event: "project"; rev: number; path: string | null; project: Project }
   | ({ event: "status" } & Status)
   | ({ event: "meters" } & Meters)
-  | { event: "notice"; level: "info" | "warn" | "error"; text: string };
+  | { event: "notice"; level: "info" | "warn" | "error"; text: string }
+  | DriveEvent;
 
 export const DEFAULT_EFFECTS: Record<EffectType, Effect> = {
   gain: { type: "gain", db: 0 },
