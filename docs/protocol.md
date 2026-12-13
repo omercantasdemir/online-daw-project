@@ -63,7 +63,7 @@ Every request has an `id` (number, unique per connection) and a `cmd`. The engin
 | `media.info` | `media` | `{media, frames, channels, sample_rate}` (files the project uses) |
 | `media.peaks` | `media`, `frames_per_peak` (16 … 2²⁰), `from`, `to` (optional) | `{media, frames_per_peak, from, channels, peaks}` |
 | `edit.undo` / `edit.redo` | – | `{done}` |
-| `render.bounce` | `path`, `tail_seconds` | `{path, frames}` |
+| `render.bounce` | `path` (`.wav`, or `.mp3`), `tail_seconds`, `mp3_kbps` (128 / 160 / 192 / 224 / 256 / 320, default 256) | `{path, frames}` |
 
 Faders (`track.set` with `volume_db` / `pan`, `master.set`) apply at once and aren't undoable; everything else
 that changes the project is one undo step.

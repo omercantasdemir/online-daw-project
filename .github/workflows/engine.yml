@@ -60,7 +60,7 @@ jobs:
         shell: bash
         run: |
           curl -L --fail --retry 3 -o "$RUNNER_TEMP/asiosdk.zip" https://www.steinberg.net/asiosdk
-          unzip -q -o "$RUNNER_TEMP/asiosdk.zip" -d "$RUNNER_TEMP/asiosdk"
+          python -m zipfile -e "$RUNNER_TEMP/asiosdk.zip" "$RUNNER_TEMP/asiosdk"
           dir=$(find "$RUNNER_TEMP/asiosdk" -maxdepth 2 -type d -path "*/common" -printf '%h\n' | head -1)
           test -n "$dir" && test -f "$dir/host/pc/asiolist.cpp"
           echo "CPAL_ASIO_DIR=$(cygpath -w "$dir")" >> "$GITHUB_ENV"

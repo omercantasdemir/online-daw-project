@@ -80,7 +80,7 @@ export const S = {
   recent: "Recent",
   importWav: "Import WAV (path)",
   importBtn: "Import",
-  bounce: "Bounce to WAV (path)",
+  bounce: "Bounce to WAV or MP3 (path)",
   bounceBtn: "Bounce",
   recordOffset: "Recording offset",
   shortcuts: "Space play/stop · R record · L loop · K click · S split · Del delete · Ctrl+Z / Ctrl+Shift+Z · Ctrl+D duplicate · +/− zoom",

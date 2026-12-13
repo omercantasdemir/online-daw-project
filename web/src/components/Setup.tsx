@@ -25,6 +25,7 @@ export function Setup() {
   const [recent, setRecent] = useState<{ path: string; name: string }[]>([]);
   const [importPath, setImportPath] = useState("");
   const [bouncePath, setBouncePath] = useState("");
+  const [kbps, setKbps] = useState("256");
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -167,12 +168,21 @@ export function Setup() {
         </div>
         <span className={s.title}>{S.bounce}</span>
         <div className={s.row}>
-          <input className={s.input} value={bouncePath} onChange={(e) => setBouncePath(e.target.value)} placeholder="/path/to/mix.wav" />
+          <input className={s.input} value={bouncePath} onChange={(e) => setBouncePath(e.target.value)} placeholder="/path/to/mix.wav or .mp3" />
+          {/\.mp3$/i.test(bouncePath) && (
+            <select className={s.select} value={kbps} onChange={(e) => setKbps(e.target.value)} title="MP3 bitrate">
+              {["128", "160", "192", "224", "256", "320"].map((k) => (
+                <option key={k} value={k}>
+                  {k} kbps
+                </option>
+              ))}
+            </select>
+          )}
           <button
             className={s.btn}
             disabled={!project || !bouncePath}
             onClick={async () => {
-              const r = await run<{ path: string; frames: number }>("render.bounce", { path: bouncePath, tail_seconds: 1 });
+              const r = await run<{ path: string; frames: number }>("render.bounce", { path: bouncePath, tail_seconds: 1, mp3_kbps: Number(kbps) });
               if (r && project) notify("info", `Wrote ${r.path} (${(r.frames / project.sample_rate).toFixed(1)} s)`);
             }}
           >
