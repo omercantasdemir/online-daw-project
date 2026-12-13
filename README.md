@@ -52,7 +52,9 @@ docs/     Architecture and protocol notes
 
 ## Status
 
-Early design. See [docs/architecture.md](docs/architecture.md).
+The engine core works from the command line: device list, live monitoring, recording takes, playback with
+mixer and loop, metronome, clip edits with undo, offline bounce to WAV. See [engine/README.md](engine/README.md).
+Next: the engine's WebSocket server and the web UI ([docs/protocol.md](docs/protocol.md)).
 
 ## License
 

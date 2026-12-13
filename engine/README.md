@@ -1,1 +1,64 @@
-# Engine (Rust) — scaffold coming next
+# Engine
+
+The local audio engine, in Rust. It owns the audio interface, the project folder and the recordings; the web UI
+will drive it over a local WebSocket (see [../docs/protocol.md](../docs/protocol.md)). Until that exists, the
+`daw-engine` command line covers the same path.
+
+## Build
+
+```bash
+cd engine
+cargo build --release          # target/release/daw-engine
+cargo test
+```
+
+- **Linux:** needs the ALSA headers (`sudo apt install libasound2-dev`). Add `--features jack` for JACK /
+  PipeWire's JACK API.
+- **macOS:** nothing extra. macOS asks for microphone access the first time something records.
+- **Windows:** WASAPI works out of the box. For ASIO (the low-latency path for an audio interface), build with
+  `--features asio`: it needs LLVM/Clang installed and the Steinberg ASIO SDK, with `CPAL_ASIO_DIR` pointing at
+  the unpacked SDK.
+
+## Try it
+
+```bash
+daw-engine devices                                   # every device on every host, with its id
+daw-engine tone                                      # 2 s of 440 Hz on the default output
+daw-engine monitor --input 0 --buffer 128            # hear input 0 live through the engine
+daw-engine new songs/riff
+daw-engine record songs/riff --input 0 --secs 30 --click
+daw-engine import songs/riff backing.wav --at 0
+daw-engine info songs/riff
+daw-engine play songs/riff
+daw-engine render songs/riff riff.wav
+```
+
+Pick devices with `--in <id>` / `--out <id>` (ids from `devices`), a host with `--host asio`, and the buffer with
+`--buffer 64|128|256`. Monitoring adds one buffer on top of the driver's own latency; on ASIO at 128 frames /
+48 kHz that's about 2.7 ms.
+
+## How it fits together
+
+| Module | Job |
+| --- | --- |
+| `project` | `project.json` model, load/save (atomic), validation |
+| `edit` | Clip edits (move, split, trim, duplicate, reverse, fades, gain) and undo history |
+| `media` | WAV in/out, media pool, content-hash names |
+| `session` | The project compiled for the audio thread; pan laws; clip rendering |
+| `renderer` | Real-time mixer: transport, loop, mute/solo, live monitoring, metronome, meters, recording tap |
+| `recorder` | Disk thread: one mono WAV per armed track, renamed to its content hash |
+| `engine` | Control side: edits, undo, transport, mixer, saving, adding takes |
+| `device` | cpal streams (input → queue → output callback → renderer) |
+| `render` | Offline bounce |
+
+Rules the audio thread keeps: no allocation, no locks, no freeing. Edits build a new session on the control thread
+and swap it in through a lock-free queue; the old one comes back to be dropped there.
+
+Recording: the input is read in the output callback, so a take is always exactly as long as the timeline moved
+while recording and stays aligned even after an xrun. `record_offset_frames` in the project shifts new takes to
+make up for the interface's round-trip latency (measured calibration comes later).
+
+## Not built yet
+
+WebSocket server, effects (EQ, reverb, gate, cab IR, NAM), drum grid, MP3 export, Drive sync, latency
+calibration, resampling of imports at another sample rate.
