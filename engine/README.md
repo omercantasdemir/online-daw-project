@@ -31,6 +31,8 @@ daw-engine import songs/riff backing.wav --at 0
 daw-engine info songs/riff
 daw-engine play songs/riff
 daw-engine render songs/riff riff.wav
+daw-engine calibrate songs/riff --input 0           # loopback cable out → in 0: measures round-trip latency
+daw-engine serve --project songs/riff --audio        # the web UI's engine (prints a pairing code)
 ```
 
 Pick devices with `--in <id>` / `--out <id>` (ids from `devices`), a host with `--host asio`, and the buffer with
@@ -50,6 +52,10 @@ Pick devices with `--in <id>` / `--out <id>` (ids from `devices`), a host with `
 | `engine` | Control side: edits, undo, transport, mixer, saving, adding takes |
 | `device` | cpal streams (input → queue → output callback → renderer) |
 | `render` | Offline bounce |
+| `fx` / `fft` | Insert effects: gain, 3-band EQ, gate, delay, reverb, cab IR (partitioned FFT convolution) |
+| `drums` | Built-in synth kit, step patterns compiled into timed hits |
+| `calib` | Round-trip latency from chirps through a loopback cable |
+| `server` / `ws` | WebSocket API for the web UI (pairing, origin check, commands, 20 Hz events) |
 
 Rules the audio thread keeps: no allocation, no locks, no freeing. Edits build a new session on the control thread
 and swap it in through a lock-free queue; the old one comes back to be dropped there.
@@ -60,5 +66,5 @@ make up for the interface's round-trip latency (measured calibration comes later
 
 ## Not built yet
 
-WebSocket server, effects (EQ, reverb, gate, cab IR, NAM), drum grid, MP3 export, Drive sync, latency
-calibration, resampling of imports at another sample rate.
+NAM amp models, MP3 export, Google Drive sync, a tray window (the pairing code is printed for now). Open questions
+are marked `QUESTION:` in the code.

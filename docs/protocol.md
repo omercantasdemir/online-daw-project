@@ -1,14 +1,16 @@
 # Engine ↔ web UI protocol
 
-Version 1, draft. The engine side isn't built yet; the web UI can be built against a mock that follows this file.
+Version 1. The engine implements all of this (`daw-engine serve`); the web UI can also run against a mock that
+follows this file.
 
 ## Connection
 
-- WebSocket at `ws://127.0.0.1:47800/ws` (port configurable on the engine). The engine only listens on loopback.
-- The engine checks the `Origin` header against its allow list (the DAW's site plus `http://localhost:*` for
-  development).
-- Pairing: the first time a browser connects, the engine shows a 6-digit code in its tray window. The UI sends it
-  with `hello`; the engine answers with a token the UI keeps in `localStorage` and sends in later `hello`s.
+- WebSocket at `ws://127.0.0.1:47800/ws` (`daw-engine serve --port`). The engine only listens on loopback.
+- The engine checks the `Origin` header against its allow list: `http://localhost:*` and `http://127.0.0.1:*`
+  by default, more with `--allow-origin`. Requests without an Origin (not a browser) are let through to pairing.
+- Pairing: the engine prints a 6-digit code at start (a tray window later). The UI sends it with `hello`; the
+  engine answers with a token the UI keeps in `localStorage` and sends in later `hello`s. Every other command is
+  refused until `hello` succeeds. A used code is replaced; five wrong codes replace it too.
 - All messages are JSON text frames. Times and lengths are in **frames** at the project's sample rate.
 
 ## UI → engine
@@ -23,16 +25,19 @@ Every request has an `id` (number, unique per connection) and a `cmd`. The engin
 
 | `cmd` | Fields | Result / effect |
 | --- | --- | --- |
-| `hello` | `token` or `code`, `client` (string) | `{token, engine_version, protocol: 1}` |
+| `hello` | `token` or `code`, `client` (string) | `{token, engine_version, protocol: 1}`, then a `project` and a `status` event |
 | `devices.list` | – | `[DeviceInfo]` |
-| `devices.open` | `input`, `output` (ids or null), `sample_rate`, `buffer_frames` | `IoInfo` |
+| `devices.open` | `input`, `output` (ids, optional), `host`, `buffer_frames`, `no_input` | `IoInfo` (null until a project is open; the device runs at the project's rate) |
+| `devices.close` | – | stops audio |
+| `devices.calibrate` | `input` | needs a loopback cable: `{frames, ms, confidence}`, stored as `record_offset_frames` (undoable) |
 | `project.new` | `path`, `sample_rate` | sends `project` |
 | `project.open` | `path` | sends `project` |
 | `project.recent` | – | `[{path, name, opened_at}]` |
+| `project.set` | any of `name`, `tempo_bpm`, `time_signature` (`[4, 4]`), `record_offset_frames` | – |
 | `transport.play` / `transport.stop` | – | – |
 | `transport.locate` | `frame` | – |
-| `transport.record` | – | records armed tracks (error if none) |
-| `transport.loop` | `start`, `end` (or null), `enabled` | – |
+| `transport.record` | – | records armed tracks (error if none, or no input device) |
+| `transport.loop` | `start`, `end` (or both null), `enabled` | – |
 | `transport.metronome` | `on` | – |
 | `track.add` | `name`, `input` (channel or null) | `{track_id}` |
 | `track.delete` | `track_id` | – |
@@ -44,9 +49,18 @@ Every request has an `id` (number, unique per connection) and a `cmd`. The engin
 | `clip.duplicate` | `clip_id`, `start` | `{clip_id}` |
 | `clip.delete` | `clip_id` | – |
 | `clip.set` | `clip_id` + any of `gain_db`, `reverse`, `fade_in`, `fade_out` | – |
-| `media.import` | `path` (file on the engine's machine), `track_id` (optional), `start` | `{track_id, clip_id}` |
-| `media.peaks` | `media`, `frames_per_peak` | `{media, frames_per_peak, peaks}` (see below) |
-| `edit.undo` / `edit.redo` | – | – |
+| `drums.kit` | – | built-in sound names |
+| `drums.add` | `track_id`, `start`, `bars` (1), `steps_per_bar` (16) | `{clip_id}`: an empty kick / snare / hat pattern |
+| `drums.set` | `clip_id` + any of `bars`, `steps_per_bar`, `gain_db`, `lanes` | resizing without `lanes` keeps steps where they still fit |
+| `drums.move` | `clip_id`, `start`, `track_id` (optional) | – |
+| `drums.delete` | `clip_id` | – |
+| `fx.add` | `track_id`, `effect` (see below), `index` (optional, default last) | `{index}` |
+| `fx.set` | `track_id`, `index`, `effect` | same type → applied live, not undoable; other type → replaces the slot (undoable) |
+| `fx.remove` | `track_id`, `index` | – |
+| `fx.move` | `track_id`, `from`, `to` | – |
+| `media.import` | `path` (WAV on the engine's machine), `track_id` (optional), `start` | `{track_id, clip_id}`; other sample rates are resampled |
+| `media.peaks` | `media`, `frames_per_peak` (16 … 2²⁰), `from`, `to` (optional) | `{media, frames_per_peak, from, channels, peaks}` |
+| `edit.undo` / `edit.redo` | – | `{done}` |
 | `render.bounce` | `path`, `tail_seconds` | `{path, frames}` |
 
 Faders (`track.set` with `volume_db` / `pan`, `master.set`) apply at once and aren't undoable; everything else
@@ -58,11 +72,10 @@ Pushed without an `id`, as `{"event": …, …}`.
 
 | `event` | When | Fields |
 | --- | --- | --- |
-| `project` | after open and after every change (incl. undo/redo and finished takes) | `project` (the whole `project.json` object, see below), `rev` (increments) |
-| `status` | 20 times a second while playing, on change otherwise | `position`, `playing`, `recording`, `can_undo`, `can_redo`, `input_xruns`, `record_dropped` |
+| `project` | after open and after every change (incl. undo/redo, faders and finished takes) | `project` (the whole `project.json` object, see below), `rev` (increments), `path` |
+| `status` | 20 times a second while playing, on change otherwise | `position`, `playing`, `recording`, `can_undo`, `can_redo`, `input_xruns`, `record_dropped`, `audio` (`IoInfo` or null), `project_path` |
 | `meters` | 20 times a second | `master: [l, r]`, `tracks: [peak…]` (project track order), `inputs: [peak…]` (linear 0…1+, peak since the last message) |
 | `notice` | something went wrong in the background | `level` (`info`/`warn`/`error`), `text` |
-| `devices` | the device list changed | `[DeviceInfo]` |
 
 The UI never edits its copy of the project by itself: it sends a command and redraws from the next `project`
 event. For drags, draw the preview locally and send one `clip.move` on drop.
@@ -83,6 +96,15 @@ event. For drags, draw the preview locally and send one `clip.move` on drop.
     "clips": [{
       "id": 2, "media": "471eda8a81add8ed.wav", "start": 48000, "offset": 0, "length": 96000,
       "gain_db": 0.0, "reverse": false, "fade_in": 480, "fade_out": 4800
+    }],
+    "fx": [
+      {"type": "gate", "threshold_db": -50, "release_ms": 80, "bypass": false},
+      {"type": "cab", "media": "9f2c41aa0b7e3d55.wav", "mix": 1.0, "bypass": false},
+      {"type": "eq", "low_db": 0, "mid_db": 2, "mid_hz": 800, "high_db": -3, "bypass": false}
+    ],
+    "drums": [{
+      "id": 3, "start": 0, "bars": 1, "steps_per_bar": 16, "gain_db": 0,
+      "lanes": [{"sound": "kick", "gain_db": 0, "steps": [127, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0]}]
     }]
   }]
 }
@@ -90,6 +112,13 @@ event. For drags, draw the preview locally and send one `clip.move` on drop.
 
 - A clip plays media frames `[offset, offset + length)` starting at timeline frame `start`; `reverse` plays that
   region backwards. Fades are in frames from each edge.
+- Effects run in order on the track (playback and live input), before its fader meter. Types and ranges:
+  `gain {db −96…24}`, `eq {low_db, mid_db, high_db −24…24, mid_hz 100…8000}` (low shelf 120 Hz, bell, high shelf
+  5 kHz), `gate {threshold_db −96…0, release_ms 1…2000}`, `delay {ms 1…2000, feedback 0…0.95, mix 0…1}`,
+  `reverb {size, damping, mix 0…1}`, `cab {media, mix 0…1}` (an IR WAV imported into `media/`, first 250 ms,
+  adds 64 frames of latency). Each has `bypass`. At most 16 per track.
+- Drum clips last `bars` bars at the project's tempo and time signature; each lane has `bars × steps_per_bar`
+  velocities (0 = off, 1–127). `sound` is a built-in kit name (`drums.kit`) or a WAV in `media/`.
 - Pan is −1 (left) … 1 (right). Mono media uses equal-power panning (−3 dB per side at centre), stereo media uses
   balance.
 

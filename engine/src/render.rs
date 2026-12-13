@@ -1,4 +1,7 @@
 //! Offline bounce: the same renderer as live playback, run as fast as possible into a file.
+//
+// QUESTION: MP3 export needs an encoder: LAME (LGPL, a C library to build on every OS) or a
+// pure-Rust one (rarer, lower quality). WAV only until we pick.
 
 use crate::media::{AudioBuffer, MediaPool};
 use crate::project::{Project, media_dir};
@@ -14,7 +17,11 @@ pub fn render_range(
     from: u64,
     to: u64,
 ) -> Result<AudioBuffer> {
-    let mut session = Session::compile(project, pool)?;
+    let mut session = Session::compile(
+        project,
+        pool,
+        &crate::drums::Kit::synth(project.sample_rate),
+    )?;
     session.loop_enabled = false;
     session.metronome = false;
     let (mut r, mut c) = Renderer::new(session, 1);

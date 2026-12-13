@@ -91,6 +91,130 @@ pub struct Track {
     pub input: Option<u16>,
     #[serde(default)]
     pub clips: Vec<Clip>,
+    /// Drum-grid clips (step patterns played with the built-in kit or samples).
+    #[serde(default)]
+    pub drums: Vec<DrumClip>,
+    /// Insert effects, in order, on the track's playback and live input.
+    #[serde(default)]
+    pub fx: Vec<Fx>,
+}
+
+/// One insert effect. Serialized flat: `{"type": "eq", "low_db": 0, …, "bypass": false}`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Fx {
+    #[serde(flatten)]
+    pub effect: Effect,
+    #[serde(default)]
+    pub bypass: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Effect {
+    Gain {
+        db: f32,
+    },
+    /// Low shelf at 120 Hz, a bell at `mid_hz`, high shelf at 5 kHz.
+    Eq {
+        low_db: f32,
+        mid_db: f32,
+        mid_hz: f32,
+        high_db: f32,
+    },
+    Gate {
+        threshold_db: f32,
+        release_ms: f32,
+    },
+    Delay {
+        ms: f32,
+        feedback: f32,
+        mix: f32,
+    },
+    Reverb {
+        size: f32,
+        damping: f32,
+        mix: f32,
+    },
+    /// Speaker cabinet impulse response (a WAV in `media/`), up to 250 ms.
+    Cab {
+        media: String,
+        mix: f32,
+    },
+}
+
+impl Effect {
+    /// Same kind of effect with the same file: can be retuned live without rebuilding.
+    pub fn same_shape(&self, other: &Effect) -> bool {
+        match (self, other) {
+            (Effect::Cab { media: a, .. }, Effect::Cab { media: b, .. }) => a == b,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let ok = match *self {
+            Effect::Gain { db } => (-96.0..=24.0).contains(&db),
+            Effect::Eq {
+                low_db,
+                mid_db,
+                mid_hz,
+                high_db,
+            } => {
+                [low_db, mid_db, high_db]
+                    .iter()
+                    .all(|d| (-24.0..=24.0).contains(d))
+                    && (100.0..=8000.0).contains(&mid_hz)
+            }
+            Effect::Gate {
+                threshold_db,
+                release_ms,
+            } => (-96.0..=0.0).contains(&threshold_db) && (1.0..=2000.0).contains(&release_ms),
+            Effect::Delay { ms, feedback, mix } => {
+                (1.0..=2000.0).contains(&ms)
+                    && (0.0..=0.95).contains(&feedback)
+                    && (0.0..=1.0).contains(&mix)
+            }
+            Effect::Reverb { size, damping, mix } => {
+                [size, damping, mix].iter().all(|v| (0.0..=1.0).contains(v))
+            }
+            Effect::Cab { ref media, mix } => {
+                is_safe_media_name(media) && (0.0..=1.0).contains(&mix)
+            }
+        };
+        if ok {
+            Ok(())
+        } else {
+            bail!("effect settings out of range: {self:?}")
+        }
+    }
+}
+
+/// A step pattern on the timeline. Steps hold velocities (0 = off, 1–127).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DrumClip {
+    pub id: u32,
+    pub start: u64,
+    pub bars: u32,
+    pub steps_per_bar: u32,
+    #[serde(default)]
+    pub gain_db: f32,
+    pub lanes: Vec<DrumLane>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DrumLane {
+    /// A built-in kit sound (`kick`, `snare`, `hat`, …) or a WAV in `media/`.
+    pub sound: String,
+    #[serde(default)]
+    pub gain_db: f32,
+    /// `bars * steps_per_bar` velocities.
+    pub steps: Vec<u8>,
+}
+
+impl DrumLane {
+    pub fn is_media(&self) -> bool {
+        self.sound.ends_with(".wav")
+    }
 }
 
 /// A window onto a media file placed on the timeline. Clip edits never touch the media.
@@ -160,6 +284,8 @@ impl Project {
             monitor: false,
             input,
             clips: Vec::new(),
+            drums: Vec::new(),
+            fx: Vec::new(),
         });
         id
     }
@@ -193,24 +319,55 @@ impl Project {
 
     /// Last frame any clip reaches.
     pub fn end(&self) -> u64 {
-        self.tracks
+        let audio = self
+            .tracks
             .iter()
-            .flat_map(|t| t.clips.iter().map(Clip::end))
-            .max()
-            .unwrap_or(0)
+            .flat_map(|t| t.clips.iter().map(Clip::end));
+        let drums = self
+            .tracks
+            .iter()
+            .flat_map(|t| t.drums.iter().map(|d| d.start + self.drum_length(d)));
+        audio.chain(drums).max().unwrap_or(0)
     }
 
     pub fn frames_per_beat(&self) -> f64 {
         self.sample_rate as f64 * 60.0 / self.tempo_bpm
     }
 
-    /// Every media file the project uses.
+    pub fn frames_per_bar(&self) -> f64 {
+        self.frames_per_beat() * self.time_signature[0].max(1) as f64 * 4.0
+            / self.time_signature[1].max(1) as f64
+    }
+
+    pub fn drum_length(&self, d: &DrumClip) -> u64 {
+        (self.frames_per_bar() * d.bars as f64).round() as u64
+    }
+
+    pub fn find_drum(&self, clip_id: u32) -> Option<(usize, usize)> {
+        self.tracks.iter().enumerate().find_map(|(ti, t)| {
+            t.drums
+                .iter()
+                .position(|c| c.id == clip_id)
+                .map(|ci| (ti, ci))
+        })
+    }
+
+    /// Every media file the project uses (clips, cab IRs, drum samples).
     pub fn media_names(&self) -> Vec<String> {
-        let mut v: Vec<String> = self
-            .tracks
-            .iter()
-            .flat_map(|t| t.clips.iter().map(|c| c.media.clone()))
-            .collect();
+        let mut v: Vec<String> = Vec::new();
+        for t in &self.tracks {
+            v.extend(t.clips.iter().map(|c| c.media.clone()));
+            v.extend(t.fx.iter().filter_map(|f| match &f.effect {
+                Effect::Cab { media, .. } => Some(media.clone()),
+                _ => None,
+            }));
+            v.extend(t.drums.iter().flat_map(|d| {
+                d.lanes
+                    .iter()
+                    .filter(|l| l.is_media())
+                    .map(|l| l.sound.clone())
+            }));
+        }
         v.sort();
         v.dedup();
         v
@@ -251,6 +408,39 @@ impl Project {
                 }
                 if !is_safe_media_name(&c.media) {
                     bail!("clip {} has a bad media name", c.id);
+                }
+            }
+            for f in &t.fx {
+                f.effect.validate()?;
+            }
+            if t.fx.len() > 16 {
+                bail!("track {} has more than 16 effects", t.id);
+            }
+            for d in &t.drums {
+                if !(1..=64).contains(&d.bars) || ![4, 8, 12, 16, 24, 32].contains(&d.steps_per_bar)
+                {
+                    bail!(
+                        "drum clip {}: 1–64 bars and 4/8/12/16/24/32 steps per bar",
+                        d.id
+                    );
+                }
+                if d.lanes.len() > 16 {
+                    bail!("drum clip {} has more than 16 lanes", d.id);
+                }
+                for l in &d.lanes {
+                    if l.steps.len() != (d.bars * d.steps_per_bar) as usize {
+                        bail!(
+                            "drum clip {}: lane {} needs {} steps",
+                            d.id,
+                            l.sound,
+                            d.bars * d.steps_per_bar
+                        );
+                    }
+                    let known = crate::drums::KIT.contains(&l.sound.as_str())
+                        || (l.is_media() && is_safe_media_name(&l.sound));
+                    if !known || l.steps.iter().any(|&v| v > 127) {
+                        bail!("drum clip {}: bad lane {}", d.id, l.sound);
+                    }
                 }
             }
         }

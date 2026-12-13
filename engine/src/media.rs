@@ -118,23 +118,105 @@ pub fn content_name(path: &Path) -> Result<String> {
     Ok(format!("{}.wav", &h.finalize().to_hex()[..16]))
 }
 
+/// Band-limited resampling (windowed sinc, Blackman–Harris, 32 zero crossings each side).
+/// Offline only: used when importing files at another sample rate.
+pub fn resample(buf: &AudioBuffer, to: u32) -> AudioBuffer {
+    if buf.sample_rate == to || buf.frames() == 0 {
+        let mut b = buf.clone();
+        b.sample_rate = to;
+        return b;
+    }
+    let ratio = to as f64 / buf.sample_rate as f64;
+    let cutoff = ratio.min(1.0) * 0.97; // a little below Nyquist of the lower rate
+    let zeros = 32.0;
+    let half = zeros / cutoff; // filter half-width in input samples
+    let out_frames = (buf.frames() as f64 * ratio).round() as usize;
+    let window = |x: f64| {
+        // Blackman–Harris over [-half, half]
+        let t = (x / half + 1.0) * 0.5;
+        if !(0.0..=1.0).contains(&t) {
+            return 0.0;
+        }
+        let w = std::f64::consts::TAU * t;
+        0.35875 - 0.48829 * w.cos() + 0.14128 * (2.0 * w).cos() - 0.01168 * (3.0 * w).cos()
+    };
+    let sinc = |x: f64| {
+        if x.abs() < 1e-12 {
+            1.0
+        } else {
+            (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
+        }
+    };
+    let channels = buf
+        .channels
+        .iter()
+        .map(|src| {
+            (0..out_frames)
+                .map(|n| {
+                    let t = n as f64 / ratio;
+                    let lo = (t - half).ceil().max(0.0) as usize;
+                    let hi = ((t + half).floor() as usize).min(src.len() - 1);
+                    let mut acc = 0.0f64;
+                    for (k, &x) in src.iter().enumerate().take(hi + 1).skip(lo) {
+                        let d = t - k as f64;
+                        acc += x as f64 * cutoff * sinc(cutoff * d) * window(d);
+                    }
+                    acc as f32
+                })
+                .collect()
+        })
+        .collect();
+    AudioBuffer {
+        sample_rate: to,
+        channels,
+    }
+}
+
 /// Copies an outside WAV into `media/` under its content name and returns the name and length.
+/// A file at another sample rate is resampled to the project's rate first.
 pub fn import_wav(src: &Path, media_dir: &Path, project_rate: u32) -> Result<(String, u64)> {
     let buf = AudioBuffer::load_wav(src)?;
-    if buf.sample_rate != project_rate {
-        bail!(
-            "{} is {} Hz, the project is {project_rate} Hz",
-            src.display(),
-            buf.sample_rate
-        );
-    }
     std::fs::create_dir_all(media_dir)?;
+    if buf.sample_rate != project_rate {
+        let out = resample(&buf, project_rate);
+        let tmp = media_dir.join(format!(".import-{}.wav", std::process::id()));
+        out.write_wav(&tmp)?;
+        let name = content_name(&tmp)?;
+        let dst = media_dir.join(&name);
+        if dst.exists() {
+            std::fs::remove_file(&tmp)?;
+        } else {
+            std::fs::rename(&tmp, &dst)?;
+        }
+        return Ok((name, out.frames() as u64));
+    }
     let name = content_name(src)?;
     let dst = media_dir.join(&name);
     if !dst.exists() {
         std::fs::copy(src, &dst)?;
     }
     Ok((name, buf.frames() as u64))
+}
+
+/// Min/max pairs per block of `frames_per_peak` frames, interleaved by channel:
+/// `[c0min, c0max, c1min, c1max, …]` per block, for frames `[from, to)`.
+pub fn peaks(buf: &AudioBuffer, frames_per_peak: usize, from: usize, to: usize) -> Vec<f32> {
+    let to = to.min(buf.frames());
+    let fpp = frames_per_peak.max(1);
+    let mut out = Vec::new();
+    let mut start = from;
+    while start < to {
+        let end = (start + fpp).min(to);
+        for c in &buf.channels {
+            let (mn, mx) = c[start..end]
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+            out.push(mn);
+            out.push(mx);
+        }
+        start = end;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -168,5 +250,39 @@ mod tests {
         assert_eq!(l.channels[0], vec![0.0, 0.5, -1.0]);
         assert_eq!(content_name(&f).unwrap(), content_name(&f).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resample_keeps_a_sine_clean() {
+        let sine = |sr: u32, n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| (std::f64::consts::TAU * 1000.0 * i as f64 / sr as f64).sin() as f32 * 0.5)
+                .collect()
+        };
+        let src = AudioBuffer {
+            sample_rate: 44_100,
+            channels: vec![sine(44_100, 4410)],
+        };
+        let up = resample(&src, 48_000);
+        assert_eq!(up.frames(), 4800);
+        let want = sine(48_000, 4800);
+        let err = (1000..3800)
+            .map(|i| (up.channels[0][i] - want[i]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(err < 2e-3, "max error {err}");
+        let down = resample(&up, 44_100);
+        let err = (1000..3400)
+            .map(|i| (down.channels[0][i] - src.channels[0][i]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(err < 3e-3, "round trip error {err}");
+    }
+
+    #[test]
+    fn peaks_are_min_max_per_block() {
+        let b = AudioBuffer {
+            sample_rate: 48_000,
+            channels: vec![vec![0.0, 1.0, -0.5, 0.25, 0.1]],
+        };
+        assert_eq!(peaks(&b, 2, 0, 5), vec![0.0, 1.0, -0.5, 0.25, 0.1, 0.1]);
     }
 }

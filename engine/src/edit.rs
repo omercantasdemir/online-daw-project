@@ -1,6 +1,6 @@
 //! Clip edits as plain functions on a [`Project`]. None of them touch media files.
 
-use crate::project::{Clip, Project};
+use crate::project::{Clip, DrumClip, DrumLane, Fx, Project};
 use anyhow::{Result, anyhow, bail};
 
 fn clip_mut(p: &mut Project, clip_id: u32) -> Result<&mut Clip> {
@@ -149,6 +149,145 @@ pub fn delete_track(p: &mut Project, track_id: u32) -> Result<()> {
     Ok(())
 }
 
+// Drum clips
+
+/// Adds an empty pattern (kick / snare / hat lanes). Returns its id.
+pub fn add_drum_clip(
+    p: &mut Project,
+    track_id: u32,
+    start: u64,
+    bars: u32,
+    steps_per_bar: u32,
+) -> Result<u32> {
+    let id = p.next_id;
+    let t = p
+        .track_mut(track_id)
+        .ok_or_else(|| anyhow!("no track {track_id}"))?;
+    t.drums.push(DrumClip {
+        id,
+        start,
+        bars,
+        steps_per_bar,
+        gain_db: 0.0,
+        lanes: crate::drums::empty_lanes(bars, steps_per_bar),
+    });
+    p.next_id += 1;
+    Ok(id)
+}
+
+fn drum_mut(p: &mut Project, clip_id: u32) -> Result<&mut DrumClip> {
+    let (t, c) = p
+        .find_drum(clip_id)
+        .ok_or_else(|| anyhow!("no drum clip {clip_id}"))?;
+    Ok(&mut p.tracks[t].drums[c])
+}
+
+/// Replaces a pattern's shape and/or lanes. Changing bars or steps without new lanes resizes the
+/// existing lanes: steps keep their musical position where it still exists.
+pub fn set_drum_clip(
+    p: &mut Project,
+    clip_id: u32,
+    bars: Option<u32>,
+    steps_per_bar: Option<u32>,
+    lanes: Option<Vec<DrumLane>>,
+    gain_db: Option<f32>,
+) -> Result<()> {
+    let d = drum_mut(p, clip_id)?;
+    let (ob, os) = (d.bars, d.steps_per_bar);
+    let nb = bars.unwrap_or(ob);
+    let ns = steps_per_bar.unwrap_or(os);
+    match lanes {
+        Some(l) => d.lanes = l,
+        None if (nb, ns) != (ob, os) => {
+            for lane in &mut d.lanes {
+                let mut steps = vec![0u8; (nb * ns) as usize];
+                for (i, &v) in lane.steps.iter().enumerate() {
+                    // position in bars of the old step → nearest new step
+                    let at = i as f64 / os as f64;
+                    let j = (at * ns as f64).round() as usize;
+                    if v > 0 && (at * ns as f64 - j as f64).abs() < 1e-9 && j < steps.len() {
+                        steps[j] = steps[j].max(v);
+                    }
+                }
+                lane.steps = steps;
+            }
+        }
+        None => {}
+    }
+    d.bars = nb;
+    d.steps_per_bar = ns;
+    if let Some(g) = gain_db {
+        d.gain_db = g.clamp(-96.0, 12.0);
+    }
+    Ok(())
+}
+
+pub fn move_drum_clip(
+    p: &mut Project,
+    clip_id: u32,
+    start: u64,
+    to_track: Option<u32>,
+) -> Result<()> {
+    let (ti, ci) = p
+        .find_drum(clip_id)
+        .ok_or_else(|| anyhow!("no drum clip {clip_id}"))?;
+    match to_track {
+        Some(dst) if dst != p.tracks[ti].id => {
+            let di = p
+                .track_index(dst)
+                .ok_or_else(|| anyhow!("no track {dst}"))?;
+            let mut d = p.tracks[ti].drums.remove(ci);
+            d.start = start;
+            p.tracks[di].drums.push(d);
+        }
+        _ => p.tracks[ti].drums[ci].start = start,
+    }
+    Ok(())
+}
+
+pub fn delete_drum_clip(p: &mut Project, clip_id: u32) -> Result<()> {
+    let (t, c) = p
+        .find_drum(clip_id)
+        .ok_or_else(|| anyhow!("no drum clip {clip_id}"))?;
+    p.tracks[t].drums.remove(c);
+    Ok(())
+}
+
+// Effects
+
+pub fn add_fx(p: &mut Project, track_id: u32, fx: Fx, index: Option<usize>) -> Result<usize> {
+    fx.effect.validate()?;
+    let t = p
+        .track_mut(track_id)
+        .ok_or_else(|| anyhow!("no track {track_id}"))?;
+    let i = index.unwrap_or(t.fx.len()).min(t.fx.len());
+    t.fx.insert(i, fx);
+    Ok(i)
+}
+
+pub fn remove_fx(p: &mut Project, track_id: u32, index: usize) -> Result<()> {
+    let t = p
+        .track_mut(track_id)
+        .ok_or_else(|| anyhow!("no track {track_id}"))?;
+    if index >= t.fx.len() {
+        bail!("no effect {index} on track {track_id}");
+    }
+    t.fx.remove(index);
+    Ok(())
+}
+
+pub fn move_fx(p: &mut Project, track_id: u32, from: usize, to: usize) -> Result<()> {
+    let t = p
+        .track_mut(track_id)
+        .ok_or_else(|| anyhow!("no track {track_id}"))?;
+    if from >= t.fx.len() || to >= t.fx.len() {
+        bail!("effect index out of range");
+    }
+    let f = t.fx.remove(from);
+    t.fx.insert(to, f);
+    Ok(())
+}
+
 /// Undo history of whole-project snapshots (projects are small: clips, not audio).
 #[derive(Default)]
 pub struct History {
@@ -284,6 +423,79 @@ mod tests {
         assert_eq!(p.tracks[0].clips[0].start, 1000);
         assert!(h.redo(&mut p));
         assert_eq!(p.tracks[1].clips[0].start, 0);
+    }
+
+    #[test]
+    fn drum_pattern_resize_keeps_positions() {
+        let mut p = Project::new("d", 48_000);
+        let t = p.add_track("Drums", None);
+        let id = add_drum_clip(&mut p, t, 0, 1, 16).unwrap();
+        let (ti, ci) = p.find_drum(id).unwrap();
+        p.tracks[ti].drums[ci].lanes[0].steps[4] = 100; // beat 2
+        p.tracks[ti].drums[ci].lanes[0].steps[2] = 90; // the second 8th
+        set_drum_clip(&mut p, id, Some(2), Some(8), None, None).unwrap();
+        let d = &p.tracks[ti].drums[ci];
+        assert_eq!(d.lanes[0].steps.len(), 16);
+        assert_eq!(d.lanes[0].steps[2], 100, "beat 2 in 8ths is step 2");
+        assert_eq!(
+            d.lanes[0].steps.iter().filter(|&&v| v > 0).count(),
+            2,
+            "the second 8th moves to step 1"
+        );
+        p.validate().unwrap();
+    }
+
+    #[test]
+    fn fx_add_move_remove() {
+        use crate::project::Effect;
+        let mut p = Project::new("f", 48_000);
+        let t = p.add_track("G", None);
+        add_fx(
+            &mut p,
+            t,
+            Fx {
+                effect: Effect::Gain { db: -3.0 },
+                bypass: false,
+            },
+            None,
+        )
+        .unwrap();
+        add_fx(
+            &mut p,
+            t,
+            Fx {
+                effect: Effect::Reverb {
+                    size: 0.5,
+                    damping: 0.5,
+                    mix: 0.2,
+                },
+                bypass: false,
+            },
+            Some(0),
+        )
+        .unwrap();
+        assert!(matches!(p.tracks[0].fx[0].effect, Effect::Reverb { .. }));
+        move_fx(&mut p, t, 0, 1).unwrap();
+        assert!(matches!(p.tracks[0].fx[1].effect, Effect::Reverb { .. }));
+        remove_fx(&mut p, t, 0).unwrap();
+        assert_eq!(p.tracks[0].fx.len(), 1);
+        assert!(
+            add_fx(
+                &mut p,
+                t,
+                Fx {
+                    effect: Effect::Gain { db: 99.0 },
+                    bypass: false
+                },
+                None
+            )
+            .is_err()
+        );
+        let json = serde_json::to_string(&p.tracks[0].fx[0]).unwrap();
+        assert!(
+            json.contains("\"type\":\"reverb\"") && json.contains("\"bypass\":false"),
+            "{json}"
+        );
     }
 
     #[test]

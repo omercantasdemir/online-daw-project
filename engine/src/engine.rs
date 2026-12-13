@@ -1,10 +1,15 @@
 //! Control side: owns the project, applies edits, talks to the audio thread, saves.
 //!
 //! The engine is the source of truth: the web UI sends it commands and mirrors what it reports.
+//
+// QUESTION: Google Drive sync needs an OAuth client of your own (Google Cloud project with the
+// `drive.file` scope, desktop-app client id). Not started until that exists.
 
+use crate::drums::Kit;
 use crate::edit::History;
+use crate::fx::FxParams;
 use crate::media::MediaPool;
-use crate::project::{Clip, Project, media_dir};
+use crate::project::{Clip, Fx, Project, media_dir};
 use crate::recorder::{Recorder, TakePlan};
 use crate::renderer::{Command, ControlEnds, Renderer, Shared};
 use crate::session::{Session, db_to_gain};
@@ -26,6 +31,9 @@ pub struct Engine {
     shared: Arc<Shared>,
     recorder: Recorder,
     dirty_since: Option<Instant>,
+    kit: Kit,
+    /// Bumped on every project change (the UI resends the project when it moves).
+    rev: u64,
     /// Problems worth showing (failed takes, save errors), drained by `take_notices`.
     notices: Vec<String>,
 }
@@ -66,7 +74,8 @@ impl Engine {
         };
         let mut pool = MediaPool::default();
         pool.sync(&project, &media_dir(dir))?;
-        let session = Session::compile(&project, &pool)?;
+        let kit = Kit::synth(project.sample_rate);
+        let session = Session::compile(&project, &pool, &kit)?;
         let (renderer, ends) = Renderer::new(session, 20);
         let ControlEnds {
             commands,
@@ -86,6 +95,8 @@ impl Engine {
             shared,
             recorder,
             dirty_since: None,
+            kit,
+            rev: 1,
             notices: Vec::new(),
         };
         Ok((engine, renderer))
@@ -105,11 +116,16 @@ impl Engine {
 
     fn mark_dirty(&mut self) {
         self.dirty_since.get_or_insert_with(Instant::now);
+        self.rev += 1;
+    }
+
+    pub fn rev(&self) -> u64 {
+        self.rev
     }
 
     fn resync(&mut self) -> Result<()> {
         self.pool.sync(&self.project, &media_dir(&self.dir))?;
-        let s = Session::compile(&self.project, &self.pool)?;
+        let s = Session::compile(&self.project, &self.pool, &self.kit)?;
         self.send(Command::Swap(Box::new(s)));
         self.mark_dirty();
         Ok(())
@@ -262,6 +278,101 @@ impl Engine {
         self.project.loop_enabled = enabled;
         self.send(Command::SetLoop { range, enabled });
         self.mark_dirty();
+    }
+
+    /// Retunes an effect. Same kind (and same IR file) applies live and isn't undoable, like a
+    /// fader; anything else replaces the slot as an undoable edit.
+    pub fn set_track_fx(&mut self, id: u32, slot: usize, fx: Fx) -> Result<()> {
+        fx.effect.validate()?;
+        let i = self.track_idx(id)?;
+        let cur = self.project.tracks[i]
+            .fx
+            .get(slot)
+            .ok_or_else(|| anyhow!("no effect {slot} on track {id}"))?;
+        if cur.effect.same_shape(&fx.effect) {
+            let params = FxParams::from(&fx.effect);
+            let bypass = fx.bypass;
+            self.project.tracks[i].fx[slot] = fx;
+            self.send(Command::SetFx {
+                index: i,
+                slot,
+                params,
+                bypass,
+            });
+            self.mark_dirty();
+            Ok(())
+        } else {
+            self.edit(|p| {
+                p.tracks[i].fx[slot] = fx;
+                Ok(())
+            })
+        }
+    }
+
+    /// Length in frames of a loaded media file.
+    pub fn media_frames(&self, name: &str) -> Option<u64> {
+        self.pool.get(name).map(|b| b.frames() as u64)
+    }
+
+    /// Waveform peaks of a media file (see `media::peaks`).
+    pub fn peaks(
+        &self,
+        name: &str,
+        frames_per_peak: usize,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<serde_json::Value> {
+        let buf = self
+            .pool
+            .get(name)
+            .ok_or_else(|| anyhow!("no media {name} in this project"))?;
+        let fpp = frames_per_peak.clamp(16, 1 << 20);
+        let to = to.unwrap_or(buf.frames() as u64) as usize;
+        let p = crate::media::peaks(buf, fpp, from as usize, to);
+        Ok(serde_json::json!({
+            "media": name, "frames_per_peak": fpp, "from": from, "channels": buf.channel_count(), "peaks": p,
+        }))
+    }
+
+    /// Imports a WAV (resampled if needed) as a clip, on `track_id` or a new track named after
+    /// the file. Returns (track id, clip id).
+    pub fn import(&mut self, path: &Path, track_id: Option<u32>, start: u64) -> Result<(u32, u32)> {
+        let (media, len) =
+            crate::media::import_wav(path, &media_dir(&self.dir), self.project.sample_rate)?;
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Audio")
+            .to_string();
+        self.edit(|p| {
+            let t = match track_id {
+                Some(t) if p.track(t).is_some() => t,
+                Some(t) => bail!("no track {t}"),
+                None => p.add_track(&stem, None),
+            };
+            let id = p.alloc_id();
+            p.track_mut(t).unwrap().clips.push(Clip {
+                id,
+                media,
+                start,
+                offset: 0,
+                length: len,
+                gain_db: 0.0,
+                reverse: false,
+                fade_in: 0,
+                fade_out: 0,
+            });
+            Ok((t, id))
+        })
+    }
+
+    /// Bounces the current project to a stereo WAV. Returns its length in frames.
+    pub fn bounce(&self, out: &Path, tail_seconds: f32) -> Result<u64> {
+        let end =
+            self.project.end() + (tail_seconds.max(0.0) * self.project.sample_rate as f32) as u64;
+        let buf = crate::render::render_range(&self.project, &self.pool, 0, end)?;
+        buf.write_wav(out)?;
+        Ok(buf.frames() as u64)
     }
 
     /// Call often (every ~20 ms): frees retired sessions, adds finished takes, saves when idle.

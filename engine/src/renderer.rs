@@ -41,6 +41,13 @@ pub enum Command {
     },
     SetMasterGain(f32),
     SetMetronome(bool),
+    /// Retune one effect slot live (same kind of effect only).
+    SetFx {
+        index: usize,
+        slot: usize,
+        params: crate::fx::FxParams,
+        bypass: bool,
+    },
     SetLoop {
         range: Option<(u64, u64)>,
         enabled: bool,
@@ -243,6 +250,16 @@ impl Renderer {
                         t.monitor = on;
                     }
                 }
+                Command::SetFx {
+                    index,
+                    slot,
+                    params,
+                    bypass,
+                } => {
+                    if let Some(t) = self.track(index) {
+                        t.fx.set(slot, params, bypass);
+                    }
+                }
                 Command::SetMasterGain(g) => self.session.master_gain = g,
                 Command::SetMetronome(on) => self.session.metronome = on,
                 Command::SetLoop { range, enabled } => {
@@ -320,8 +337,8 @@ impl Renderer {
         // Timeline segments for this block (a loop can wrap once per block).
         let (seg1, seg2) = self.segments(n);
         let any_solo = self.session.any_solo();
-        let s = &*self.session;
-        for (ti, t) in s.tracks.iter().enumerate() {
+        let s = &mut *self.session;
+        for (ti, t) in s.tracks.iter_mut().enumerate() {
             let audible = !t.mute && (!any_solo || t.solo);
             let tl = &mut self.track_l[..n];
             let tr = &mut self.track_r[..n];
@@ -341,6 +358,15 @@ impl Renderer {
                             &mut tr[off..off + len],
                         );
                     }
+                    for d in &t.drums {
+                        d.render(
+                            pos,
+                            t.pan,
+                            t.gain,
+                            &mut tl[off..off + len],
+                            &mut tr[off..off + len],
+                        );
+                    }
                 }
             }
             if t.monitor && !t.mute && !input.is_empty() {
@@ -352,6 +378,9 @@ impl Renderer {
                         tr[f] += v * gr;
                     }
                 }
+            }
+            if !t.fx.is_empty() && !t.mute {
+                t.fx.process(tl, tr);
             }
             let mut p = 0.0f32;
             for f in 0..n {
@@ -512,6 +541,8 @@ mod tests {
             armed: false,
             monitor: false,
             input: Some(0),
+            drums: Vec::new(),
+            fx: Default::default(),
             clips: vec![SessionClip {
                 media: Arc::new(AudioBuffer {
                     sample_rate: 48_000,

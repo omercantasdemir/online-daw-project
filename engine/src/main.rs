@@ -98,6 +98,32 @@ enum Cmd {
         #[arg(long)]
         monitor: bool,
     },
+    /// Run the engine for the web UI (WebSocket on 127.0.0.1)
+    Serve {
+        #[command(flatten)]
+        io: Io,
+        /// Open this project at start
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long, default_value_t = daw_engine::server::DEFAULT_PORT)]
+        port: u16,
+        /// Extra page origins allowed to connect (e.g. https://daw.example.com); `*` matches anything
+        #[arg(long = "allow-origin")]
+        allow_origin: Vec<String>,
+        /// Open the audio device at start (otherwise the UI chooses one)
+        #[arg(long)]
+        audio: bool,
+    },
+    /// Measure the interface's round-trip latency with a loopback cable (output → input) and store
+    /// it in the project
+    Calibrate {
+        dir: PathBuf,
+        #[command(flatten)]
+        io: Io,
+        /// Input channel the cable comes back on, 0-based
+        #[arg(long, default_value_t = 0)]
+        input: u16,
+    },
     /// Record an input onto a new track while the project plays
     Record {
         dir: PathBuf,
@@ -411,6 +437,41 @@ fn main() -> Result<()> {
                 &audio,
                 Some(Instant::now() + Duration::from_secs_f64(end)),
                 false,
+            );
+        }
+        Cmd::Serve {
+            io,
+            project,
+            port,
+            allow_origin,
+            audio,
+        } => {
+            let mut origins: Vec<String> = daw_engine::server::DEFAULT_ORIGINS
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            origins.extend(allow_origin);
+            daw_engine::server::serve(daw_engine::server::ServeOptions {
+                port,
+                allow_origins: origins,
+                project,
+                io: audio.then(|| io_config(&io, 48_000, false)),
+                config_dir: daw_engine::server::config_dir(),
+            })?;
+        }
+        Cmd::Calibrate { dir, io, input } => {
+            let rate = Project::load(&dir)?.sample_rate;
+            println!("Playing chirps out and listening on input {input} (loopback cable needed)…");
+            let lag = daw_engine::calib::measure(&dir, &io_config(&io, rate, false), input)?;
+            let mut p = Project::load(&dir)?;
+            p.record_offset_frames = -(lag.frames as i64);
+            p.save(&dir)?;
+            println!(
+                "round trip {} frames ({:.2} ms), confidence {:.2}; new takes will be moved {} frames earlier",
+                lag.frames,
+                lag.frames as f64 * 1000.0 / p.sample_rate as f64,
+                lag.confidence,
+                lag.frames
             );
         }
         Cmd::Record {

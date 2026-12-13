@@ -5,6 +5,9 @@
 //! the output callback pulls exactly one buffer's worth, runs the [`Renderer`] and writes the
 //! result. The queue holds about one buffer, which is the only latency monitoring adds on top
 //! of the driver's own.
+//
+// QUESTION: the ASIO build needs Steinberg's ASIO SDK (its licence doesn't let us commit it) and
+// LLVM on the build machine. Build ASIO releases on your PC, or fetch the SDK in CI?
 
 use crate::renderer::{Renderer, Shared, pop_slice, push_slice};
 use anyhow::{Context, Result, anyhow, bail};

@@ -18,9 +18,10 @@
 | `project` / `edit` | JSON load/save, clip edits, undo history | done |
 | `media` | WAV in/out, content-hash names | done |
 | `render` | Offline bounce to WAV | done (MP3 later) |
-| `server` | WebSocket API, pairing, auth | next |
-| `fx` | Gain, EQ, reverb, delay, gate, cab IR, NAM | planned |
-| `drums` | Grid sequencer and sample player | planned |
+| `server` | WebSocket API, pairing, auth | done |
+| `fx` | Gain, EQ, reverb, delay, gate, cab IR | done (NAM planned) |
+| `drums` | Grid sequencer, synth kit and samples | done |
+| `calib` | Round-trip latency measurement | done |
 | `sync` | Google Drive (`drive.file` scope) | planned |
 
 ## Audio path

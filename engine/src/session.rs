@@ -3,6 +3,8 @@
 //! A [`Session`] is built on the control thread whenever the project changes and handed to the
 //! audio thread whole; the old one comes back to be dropped off the audio thread.
 
+use crate::drums::{Kit, SessionDrums};
+use crate::fx::FxChain;
 use crate::media::{AudioBuffer, MediaPool};
 use crate::project::Project;
 use anyhow::{Result, anyhow};
@@ -119,6 +121,8 @@ pub struct SessionTrack {
     pub input: Option<usize>,
     /// Sorted by start.
     pub clips: Vec<SessionClip>,
+    pub drums: Vec<SessionDrums>,
+    pub fx: FxChain,
 }
 
 #[derive(Clone)]
@@ -147,7 +151,7 @@ impl Session {
         }
     }
 
-    pub fn compile(p: &Project, pool: &MediaPool) -> Result<Self> {
+    pub fn compile(p: &Project, pool: &MediaPool, kit: &Kit) -> Result<Self> {
         let mut tracks = Vec::with_capacity(p.tracks.len());
         for t in &p.tracks {
             let mut clips = Vec::with_capacity(t.clips.len());
@@ -167,6 +171,12 @@ impl Session {
                 });
             }
             clips.sort_by_key(|c| c.start);
+            let drums = t
+                .drums
+                .iter()
+                .map(|d| SessionDrums::compile(p, d, kit, pool))
+                .collect::<Result<Vec<_>>>()?;
+            let fx = FxChain::build(&t.fx, p.sample_rate, |name| pool.get(name).cloned())?;
             tracks.push(SessionTrack {
                 id: t.id,
                 gain: db_to_gain(t.volume_db),
@@ -177,6 +187,8 @@ impl Session {
                 monitor: t.monitor,
                 input: t.input.map(usize::from),
                 clips,
+                drums,
+                fx,
             });
         }
         Ok(Self {
@@ -189,7 +201,7 @@ impl Session {
                 .map(|r| (r.start, r.end)),
             loop_enabled: p.loop_enabled,
             metronome: p.metronome,
-            frames_per_beat: p.frames_per_beat(),
+            frames_per_beat: p.frames_per_bar() / p.time_signature[0].max(1) as f64,
             beats_per_bar: p.time_signature[0].max(1),
         })
     }

@@ -52,9 +52,10 @@ docs/     Architecture and protocol notes
 
 ## Status
 
-The engine core works from the command line: device list, live monitoring, recording takes, playback with
-mixer and loop, metronome, clip edits with undo, offline bounce to WAV. See [engine/README.md](engine/README.md).
-Next: the engine's WebSocket server and the web UI ([docs/protocol.md](docs/protocol.md)).
+The engine works: device list, live monitoring, recording, playback with mixer and loop, metronome, clip edits
+with undo, insert effects (EQ, gate, delay, reverb, cab IR), drum grid, latency calibration, import with
+resampling, bounce to WAV, and the WebSocket API the web UI uses (`daw-engine serve`). See
+[engine/README.md](engine/README.md) and [docs/protocol.md](docs/protocol.md). Next: the web UI.
 
 ## License
 
