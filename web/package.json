@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "vercel-build": "bash scripts/build-wasm.sh && next build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

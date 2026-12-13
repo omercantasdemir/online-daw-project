@@ -12,25 +12,36 @@
 //! - [`calib`]: round-trip latency measurement.
 //! - [`render`]: offline bounce.
 
+pub mod api;
+#[cfg(feature = "native")]
 pub mod calib;
+#[cfg(feature = "native")]
 pub mod device;
+#[cfg(feature = "native")]
 pub mod drive;
 pub mod drums;
 pub mod edit;
+#[cfg(feature = "native")]
 pub mod engine;
 pub mod fft;
+#[cfg(feature = "native")]
 pub mod fs;
 pub mod fx;
 pub mod media;
 pub mod nam;
 pub mod project;
+#[cfg(feature = "native")]
 pub mod recorder;
 pub mod render;
 pub mod renderer;
+#[cfg(feature = "native")]
 pub mod server;
 pub mod session;
+#[cfg(feature = "native")]
 pub mod tray;
+#[cfg(feature = "native")]
 pub mod ws;
 
+#[cfg(feature = "native")]
 pub use engine::Engine;
 pub use project::Project;

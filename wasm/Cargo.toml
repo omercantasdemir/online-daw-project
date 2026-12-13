@@ -1,0 +1,21 @@
+[package]
+name = "daw-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "The DAW's audio core for the browser (WebAssembly)"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+daw-engine = { path = "../engine", default-features = false }
+serde_json = "1"
+wasm-bindgen = "0.2.130"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

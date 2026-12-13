@@ -48,6 +48,7 @@ pub fn render_range(
 pub const MP3_BITRATES: [u32; 6] = [128, 160, 192, 224, 256, 320];
 
 /// Encodes a buffer (mono or stereo) to an MP3 file at a constant bitrate.
+#[cfg(feature = "native")]
 pub fn write_mp3(buf: &AudioBuffer, out: &Path, kbps: u32) -> Result<()> {
     use mp3lame_encoder::{Bitrate, Builder, DualPcm, FlushNoGap, Quality};
     let brate = match kbps {
@@ -93,7 +94,10 @@ pub fn write_audio(buf: &AudioBuffer, out: &Path, mp3_kbps: u32) -> Result<()> {
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
     if mp3 {
-        write_mp3(buf, out, mp3_kbps)
+        #[cfg(feature = "native")]
+        return write_mp3(buf, out, mp3_kbps);
+        #[cfg(not(feature = "native"))]
+        anyhow::bail!("MP3 needs the native build (mp3 bitrate {mp3_kbps})");
     } else {
         buf.write_wav(out)
     }
@@ -169,6 +173,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "native")]
     fn mp3_has_frames_at_the_bitrate() {
         let dir = std::env::temp_dir().join(format!("daw-mp3-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

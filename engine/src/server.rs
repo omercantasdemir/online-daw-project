@@ -2,10 +2,9 @@
 //! origin-checked, paired once with a 6-digit code. One control thread owns the engine and the
 //! audio device; each connection has a thread that only moves text.
 
+use crate::api::{bool_, f32_, opt, str_, u32_, u64_};
 use crate::device::{AudioIo, IoConfig, list_devices};
-use crate::edit;
 use crate::engine::Engine;
-use crate::project::{DrumLane, Fx};
 use crate::renderer::Renderer;
 use crate::ws::{self, Event};
 use anyhow::{Result, anyhow, bail};
@@ -191,44 +190,6 @@ fn write_json(path: &Path, v: &Value) -> Result<()> {
 }
 
 // Argument helpers
-fn arg<'a>(a: &'a Value, k: &str) -> Result<&'a Value> {
-    a.get(k)
-        .filter(|v| !v.is_null())
-        .ok_or_else(|| anyhow!("missing `{k}`"))
-}
-fn u64_(a: &Value, k: &str) -> Result<u64> {
-    arg(a, k)?
-        .as_u64()
-        .ok_or_else(|| anyhow!("`{k}` must be a whole number ≥ 0"))
-}
-fn u32_(a: &Value, k: &str) -> Result<u32> {
-    u32::try_from(u64_(a, k)?).map_err(|_| anyhow!("`{k}` is too big"))
-}
-fn f32_(a: &Value, k: &str) -> Result<f32> {
-    arg(a, k)?
-        .as_f64()
-        .map(|v| v as f32)
-        .ok_or_else(|| anyhow!("`{k}` must be a number"))
-}
-fn bool_(a: &Value, k: &str) -> Result<bool> {
-    arg(a, k)?
-        .as_bool()
-        .ok_or_else(|| anyhow!("`{k}` must be true or false"))
-}
-fn str_(a: &Value, k: &str) -> Result<String> {
-    arg(a, k)?
-        .as_str()
-        .map(str::to_string)
-        .ok_or_else(|| anyhow!("`{k}` must be text"))
-}
-fn opt<T>(a: &Value, k: &str, f: fn(&Value, &str) -> Result<T>) -> Result<Option<T>> {
-    if a.get(k).is_none_or(Value::is_null) {
-        Ok(None)
-    } else {
-        f(a, k).map(Some)
-    }
-}
-
 impl State {
     fn new(cfg_dir: PathBuf, io: Option<IoConfig>, page: SharedPage) -> Self {
         let tokens = read_json(&cfg_dir.join("tokens.json"))
@@ -723,186 +684,6 @@ impl State {
                 Value::Null
             }
 
-            "track.add" => {
-                let name = opt(a, "name", str_)?.unwrap_or_else(|| "Track".into());
-                let input = opt(a, "input", u32_)?.map(|c| c as u16);
-                let id = self.eng()?.edit(|p| Ok(p.add_track(&name, input)))?;
-                json!({"track_id": id})
-            }
-            "track.delete" => {
-                let id = u32_(a, "track_id")?;
-                self.eng()?.edit(|p| edit::delete_track(p, id))?;
-                Value::Null
-            }
-            "track.set" => {
-                let id = u32_(a, "track_id")?;
-                let e = self.eng()?;
-                if let Some(v) = opt(a, "volume_db", f32_)? {
-                    e.set_track_volume(id, v)?;
-                }
-                if let Some(v) = opt(a, "pan", f32_)? {
-                    e.set_track_pan(id, v)?;
-                }
-                if let Some(v) = opt(a, "mute", bool_)? {
-                    e.set_track_mute(id, v)?;
-                }
-                if let Some(v) = opt(a, "solo", bool_)? {
-                    e.set_track_solo(id, v)?;
-                }
-                if let Some(v) = opt(a, "monitor", bool_)? {
-                    e.set_track_monitor(id, v)?;
-                }
-                if let Some(v) = opt(a, "armed", bool_)? {
-                    e.set_track_armed(id, v)?;
-                }
-                let name = opt(a, "name", str_)?;
-                let input = if a.get("input").is_some() {
-                    Some(opt(a, "input", u32_)?.map(|c| c as u16))
-                } else {
-                    None
-                };
-                if name.is_some() || input.is_some() {
-                    e.edit(|p| {
-                        let t = p.track_mut(id).ok_or_else(|| anyhow!("no track {id}"))?;
-                        if let Some(n) = name {
-                            t.name = n;
-                        }
-                        if let Some(i) = input {
-                            t.input = i;
-                        }
-                        Ok(())
-                    })?;
-                }
-                Value::Null
-            }
-            "master.set" => {
-                let v = f32_(a, "volume_db")?;
-                self.eng()?.set_master_volume(v);
-                Value::Null
-            }
-
-            "clip.move" => {
-                let (id, start, to) = (
-                    u32_(a, "clip_id")?,
-                    u64_(a, "start")?,
-                    opt(a, "track_id", u32_)?,
-                );
-                self.eng()?.edit(|p| edit::move_clip(p, id, start, to))?;
-                Value::Null
-            }
-            "clip.split" => {
-                let (id, at) = (u32_(a, "clip_id")?, u64_(a, "at")?);
-                json!({"clip_id": self.eng()?.edit(|p| edit::split_clip(p, id, at))?})
-            }
-            "clip.trim" => {
-                let (id, start, end) = (u32_(a, "clip_id")?, u64_(a, "start")?, u64_(a, "end")?);
-                let e = self.eng()?;
-                let media = e
-                    .project()
-                    .clip(id)
-                    .map(|c| c.media.clone())
-                    .ok_or_else(|| anyhow!("no clip {id}"))?;
-                let frames = e.media_frames(&media).unwrap_or(u64::MAX);
-                e.edit(|p| edit::trim_clip(p, id, start, end, frames))?;
-                Value::Null
-            }
-            "clip.duplicate" => {
-                let (id, start) = (u32_(a, "clip_id")?, u64_(a, "start")?);
-                json!({"clip_id": self.eng()?.edit(|p| edit::duplicate_clip(p, id, start))?})
-            }
-            "clip.delete" => {
-                let id = u32_(a, "clip_id")?;
-                self.eng()?.edit(|p| edit::delete_clip(p, id))?;
-                Value::Null
-            }
-            "clip.set" => {
-                let id = u32_(a, "clip_id")?;
-                let gain = opt(a, "gain_db", f32_)?;
-                let reverse = opt(a, "reverse", bool_)?;
-                let fi = opt(a, "fade_in", u64_)?;
-                let fo = opt(a, "fade_out", u64_)?;
-                self.eng()?.edit(|p| {
-                    if let Some(g) = gain {
-                        edit::set_clip_gain(p, id, g)?;
-                    }
-                    if let Some(r) = reverse {
-                        edit::set_reverse(p, id, r)?;
-                    }
-                    if fi.is_some() || fo.is_some() {
-                        let c = p.clip(id).ok_or_else(|| anyhow!("no clip {id}"))?;
-                        let (i, o) = (fi.unwrap_or(c.fade_in), fo.unwrap_or(c.fade_out));
-                        edit::set_fades(p, id, i, o)?;
-                    }
-                    Ok(())
-                })?;
-                Value::Null
-            }
-
-            "drums.kit" => json!(crate::drums::KIT),
-            "drums.add" => {
-                let t = u32_(a, "track_id")?;
-                let start = opt(a, "start", u64_)?.unwrap_or(0);
-                let bars = opt(a, "bars", u32_)?.unwrap_or(1);
-                let spb = opt(a, "steps_per_bar", u32_)?.unwrap_or(16);
-                json!({"clip_id": self.eng()?.edit(|p| edit::add_drum_clip(p, t, start, bars, spb))?})
-            }
-            "drums.set" => {
-                let id = u32_(a, "clip_id")?;
-                let bars = opt(a, "bars", u32_)?;
-                let spb = opt(a, "steps_per_bar", u32_)?;
-                let gain = opt(a, "gain_db", f32_)?;
-                let lanes: Option<Vec<DrumLane>> = match a.get("lanes") {
-                    Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone())?),
-                    _ => None,
-                };
-                self.eng()?
-                    .edit(|p| edit::set_drum_clip(p, id, bars, spb, lanes, gain))?;
-                Value::Null
-            }
-            "drums.move" => {
-                let (id, start, to) = (
-                    u32_(a, "clip_id")?,
-                    u64_(a, "start")?,
-                    opt(a, "track_id", u32_)?,
-                );
-                self.eng()?
-                    .edit(|p| edit::move_drum_clip(p, id, start, to))?;
-                Value::Null
-            }
-            "drums.delete" => {
-                let id = u32_(a, "clip_id")?;
-                self.eng()?.edit(|p| edit::delete_drum_clip(p, id))?;
-                Value::Null
-            }
-
-            "fx.add" => {
-                let t = u32_(a, "track_id")?;
-                let fx: Fx = serde_json::from_value(arg(a, "effect")?.clone())?;
-                let index = opt(a, "index", u64_)?.map(|i| i as usize);
-                json!({"index": self.eng()?.edit(|p| edit::add_fx(p, t, fx, index))?})
-            }
-            "fx.set" => {
-                let t = u32_(a, "track_id")?;
-                let index = u64_(a, "index")? as usize;
-                let fx: Fx = serde_json::from_value(arg(a, "effect")?.clone())?;
-                self.eng()?.set_track_fx(t, index, fx)?;
-                Value::Null
-            }
-            "fx.remove" => {
-                let (t, index) = (u32_(a, "track_id")?, u64_(a, "index")? as usize);
-                self.eng()?.edit(|p| edit::remove_fx(p, t, index))?;
-                Value::Null
-            }
-            "fx.move" => {
-                let (t, from, to) = (
-                    u32_(a, "track_id")?,
-                    u64_(a, "from")? as usize,
-                    u64_(a, "to")? as usize,
-                );
-                self.eng()?.edit(|p| edit::move_fx(p, t, from, to))?;
-                Value::Null
-            }
-
             "media.import" => {
                 let path = PathBuf::from(str_(a, "path")?);
                 let track = opt(a, "track_id", u32_)?;
@@ -926,9 +707,6 @@ impl State {
                 let to = opt(a, "to", u64_)?;
                 self.eng()?.peaks(&media, fpp, from, to)?
             }
-
-            "edit.undo" => json!({"done": self.eng()?.undo()?}),
-            "edit.redo" => json!({"done": self.eng()?.redo()?}),
 
             "render.bounce" => {
                 let path = PathBuf::from(str_(a, "path")?);
@@ -1015,7 +793,10 @@ impl State {
                     Ok(json!({"path": dest, "downloaded": got}))
                 })?
             }
-            other => bail!("unknown command `{other}`"),
+            other => match crate::api::command(self.eng()?, other, a) {
+                Some(r) => r?,
+                None => bail!("unknown command `{other}`"),
+            },
         })
     }
 }

@@ -13,25 +13,31 @@ path = "src/lib.rs"
 [[bin]]
 name = "daw-engine"
 path = "src/main.rs"
+required-features = ["native"]
 
 [dependencies]
 anyhow = "1"
 blake3 = "1"
-clap = { version = "4", features = ["derive"] }
-cpal = "0.18"
+clap = { version = "4", features = ["derive"], optional = true }
+cpal = { version = "0.18", optional = true }
 hound = "3.5"
-mp3lame-encoder = "0.3"
+mp3lame-encoder = { version = "0.3", optional = true }
 rtrb = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # TLS through rustls with the `ring` provider: builds with just a C compiler on every OS.
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3", optional = true, default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 
 [features]
+default = ["native"]
+# Everything that needs a real computer: audio devices, the WebSocket server, Drive, MP3, tray, CLI.
+# Without it the crate is the plain audio core (projects, edits, mixing, effects, NAM, drums,
+# WAV bounce), which also builds for WebAssembly (see ../wasm).
+native = ["dep:clap", "dep:cpal", "dep:mp3lame-encoder", "dep:ureq", "dep:rustls"]
 # Low-latency drivers. ASIO needs the Steinberg SDK and LLVM at build time (see engine/README.md).
-asio = ["cpal/asio"]
-jack = ["cpal/jack"]
+asio = ["native", "cpal/asio"]
+jack = ["native", "cpal/jack"]
 
 [profile.release]
 lto = "thin"

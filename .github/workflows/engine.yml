@@ -2,9 +2,9 @@ name: engine
 
 on:
   push:
-    paths: ["engine/**", ".github/workflows/engine.yml"]
+    paths: ["engine/**", "wasm/**", ".github/workflows/engine.yml"]
   pull_request:
-    paths: ["engine/**", ".github/workflows/engine.yml"]
+    paths: ["engine/**", "wasm/**", ".github/workflows/engine.yml"]
 
 jobs:
   test:
@@ -29,6 +29,8 @@ jobs:
           workspaces: engine
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: The audio core alone (what the browser build uses)
+        run: cargo clippy --locked --no-default-features --lib --tests -- -D warnings
       - run: cargo build --locked --release
       - uses: actions/upload-artifact@v4
         with:
@@ -37,6 +39,30 @@ jobs:
             engine/target/release/daw-engine
             engine/target/release/daw-engine.exe
           if-no-files-found: ignore
+
+  wasm:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: wasm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wasm
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+      - name: Build for the browser (the same script Vercel runs)
+        run: bash ../web/scripts/build-wasm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daw-wasm
+          path: web/public/wasm
 
   asio:
     # Windows build with the ASIO backend. cpal's build script fetches Steinberg's ASIO SDK at build

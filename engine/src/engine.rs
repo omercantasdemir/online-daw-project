@@ -492,6 +492,48 @@ impl Engine {
     }
 }
 
+impl crate::api::Host for Engine {
+    fn project(&self) -> &Project {
+        Engine::project(self)
+    }
+    fn edit_project(&mut self, f: &mut dyn FnMut(&mut Project) -> Result<()>) -> Result<()> {
+        self.edit(|p| f(p))
+    }
+    fn undo(&mut self) -> Result<bool> {
+        Engine::undo(self)
+    }
+    fn redo(&mut self) -> Result<bool> {
+        Engine::redo(self)
+    }
+    fn media_frames(&self, name: &str) -> Option<u64> {
+        Engine::media_frames(self, name)
+    }
+    fn set_track_volume(&mut self, id: u32, db: f32) -> Result<()> {
+        Engine::set_track_volume(self, id, db)
+    }
+    fn set_track_pan(&mut self, id: u32, pan: f32) -> Result<()> {
+        Engine::set_track_pan(self, id, pan)
+    }
+    fn set_track_mute(&mut self, id: u32, on: bool) -> Result<()> {
+        Engine::set_track_mute(self, id, on)
+    }
+    fn set_track_solo(&mut self, id: u32, on: bool) -> Result<()> {
+        Engine::set_track_solo(self, id, on)
+    }
+    fn set_track_monitor(&mut self, id: u32, on: bool) -> Result<()> {
+        Engine::set_track_monitor(self, id, on)
+    }
+    fn set_track_armed(&mut self, id: u32, on: bool) -> Result<()> {
+        Engine::set_track_armed(self, id, on)
+    }
+    fn set_master_volume(&mut self, db: f32) {
+        Engine::set_master_volume(self, db)
+    }
+    fn set_track_fx(&mut self, id: u32, slot: usize, fx: crate::project::Fx) -> Result<()> {
+        Engine::set_track_fx(self, id, slot, fx)
+    }
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         if self.dirty_since.is_some() {

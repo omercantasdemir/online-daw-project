@@ -16,3 +16,7 @@ Thumbs.db
 # Web build helpers
 web/next-env.d.ts
 web/tsconfig.tsbuildinfo
+
+# built by `npm run build:wasm` (wasm-pack)
+web/public/wasm/
+wasm/target/

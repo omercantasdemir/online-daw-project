@@ -29,12 +29,21 @@ impl AudioBuffer {
     }
 
     pub fn load_wav(path: &Path) -> Result<Self> {
-        let mut r =
+        let r =
             hound::WavReader::open(path).with_context(|| format!("opening {}", path.display()))?;
+        Self::read_wav(r).with_context(|| format!("{}", path.display()))
+    }
+
+    /// A WAV file already in memory (the browser build keeps media this way).
+    pub fn from_wav_bytes(bytes: &[u8]) -> Result<Self> {
+        Self::read_wav(hound::WavReader::new(std::io::Cursor::new(bytes))?)
+    }
+
+    fn read_wav<R: std::io::Read>(mut r: hound::WavReader<R>) -> Result<Self> {
         let spec = r.spec();
         let ch = spec.channels as usize;
         if ch == 0 {
-            bail!("{} has no channels", path.display());
+            bail!("no channels");
         }
         let interleaved: Vec<f32> = match spec.sample_format {
             hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>()?,
@@ -71,6 +80,27 @@ impl AudioBuffer {
         }
         w.finalize()?;
         Ok(())
+    }
+
+    /// The same 32-bit float WAV, in memory.
+    pub fn wav_bytes(&self) -> Result<Vec<u8>> {
+        let spec = hound::WavSpec {
+            channels: self.channel_count() as u16,
+            sample_rate: self.sample_rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut out = std::io::Cursor::new(Vec::with_capacity(
+            44 + self.frames() * self.channel_count() * 4,
+        ));
+        let mut w = hound::WavWriter::new(&mut out, spec)?;
+        for i in 0..self.frames() {
+            for c in &self.channels {
+                w.write_sample(c[i])?;
+            }
+        }
+        w.finalize()?;
+        Ok(out.into_inner())
     }
 }
 
@@ -121,6 +151,24 @@ impl MediaPool {
         Ok(())
     }
 
+    /// Forgets media the project no longer uses.
+    pub fn retain_used(&mut self, project: &crate::project::Project) {
+        let names = project.media_names();
+        self.files.retain(|k, _| names.contains(k));
+        self.models.retain(|k, _| names.contains(k));
+    }
+
+    /// Media the project uses that isn't loaded.
+    pub fn missing(&self, project: &crate::project::Project) -> Vec<String> {
+        let mut m: Vec<String> = project
+            .media_names()
+            .into_iter()
+            .filter(|n| !self.files.contains_key(n) && !self.models.contains_key(n))
+            .collect();
+        m.sort();
+        m
+    }
+
     pub fn insert(&mut self, name: &str, buf: AudioBuffer) {
         self.files.insert(name.to_string(), Arc::new(buf));
     }
@@ -141,6 +189,11 @@ impl MediaPool {
 /// Names a finished recording by its content so the same take is stored (and synced) once.
 pub fn content_name(path: &Path) -> Result<String> {
     content_name_ext(path, "wav")
+}
+
+/// Media name from bytes in memory (same naming as files: 16 hex digits of BLAKE3).
+pub fn content_name_bytes(bytes: &[u8], ext: &str) -> String {
+    format!("{}.{ext}", &blake3::hash(bytes).to_hex()[..16])
 }
 
 pub fn content_name_ext(path: &Path, ext: &str) -> Result<String> {
@@ -282,6 +335,18 @@ pub fn peaks(buf: &AudioBuffer, frames_per_peak: usize, from: usize, to: usize) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wav_bytes_round_trip() {
+        let mut b = AudioBuffer::new(44_100, 2, 3);
+        b.channels[0] = vec![0.5, -0.25, 1.0];
+        b.channels[1] = vec![0.0, 0.125, -1.0];
+        let bytes = b.wav_bytes().unwrap();
+        let back = AudioBuffer::from_wav_bytes(&bytes).unwrap();
+        assert_eq!(back.sample_rate, 44_100);
+        assert_eq!(back.channels, b.channels);
+        assert_eq!(content_name_bytes(&bytes, "wav").len(), 20);
+    }
 
     #[test]
     fn wav_roundtrip_float_and_int() {
