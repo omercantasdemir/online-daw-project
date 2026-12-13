@@ -23,7 +23,8 @@ jobs:
           components: clippy
       - name: ALSA headers
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        # an unrelated broken repo on the runner must not stop the ALSA install
+        run: (sudo apt-get update || true) && sudo apt-get install -y libasound2-dev
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine
