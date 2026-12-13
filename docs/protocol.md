@@ -64,6 +64,7 @@ Every request has an `id` (number, unique per connection) and a `cmd`. The engin
 | `media.peaks` | `media`, `frames_per_peak` (16 … 2²⁰), `from`, `to` (optional) | `{media, frames_per_peak, from, channels, peaks}` |
 | `edit.undo` / `edit.redo` | – | `{done}` |
 | `render.bounce` | `path` (`.wav`, or `.mp3`), `tail_seconds`, `mp3_kbps` (128 / 160 / 192 / 224 / 256 / 320, default 256) | `{path, frames}` |
+| `fs.list` | `path` (optional: a missing file opens the nearest folder above; default next to the open project, else home), `exts` (e.g. `["wav"]`), `hidden` | `{path, parent, sep, entries: [{name, dir, size?, project?}], truncated, home, roots}`: for the UI's file picker |
 | `drive.status` | – | `{client, signed_in, busy, linked, config_dir}` |
 | `drive.login` | – | `{started: "login"}`; opens Google's sign-in page in the default browser |
 | `drive.logout` | – | the new `drive.status` |
