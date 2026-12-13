@@ -873,7 +873,8 @@ impl State {
             "render.bounce" => {
                 let path = PathBuf::from(str_(a, "path")?);
                 let tail = opt(a, "tail_seconds", f32_)?.unwrap_or(1.0);
-                json!({"path": path, "frames": self.eng()?.bounce(&path, tail)?})
+                let kbps = opt(a, "mp3_kbps", u32_)?.unwrap_or(256);
+                json!({"path": path, "frames": self.eng()?.bounce(&path, tail, kbps)?})
             }
             other => bail!("unknown command `{other}`"),
         })

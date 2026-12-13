@@ -54,6 +54,16 @@ jobs:
         with:
           workspaces: engine
           key: asio
+      # asio-sys can download the SDK itself, but it unzips with PowerShell's Expand-Archive, which
+      # fails on the runner's PowerShell 7. Fetch and unzip it here and point CPAL_ASIO_DIR at it.
+      - name: ASIO SDK
+        shell: bash
+        run: |
+          curl -L --fail --retry 3 -o "$RUNNER_TEMP/asiosdk.zip" https://www.steinberg.net/asiosdk
+          unzip -q -o "$RUNNER_TEMP/asiosdk.zip" -d "$RUNNER_TEMP/asiosdk"
+          dir=$(find "$RUNNER_TEMP/asiosdk" -maxdepth 2 -type d -path "*/common" -printf '%h\n' | head -1)
+          test -n "$dir" && test -f "$dir/host/pc/asiolist.cpp"
+          echo "CPAL_ASIO_DIR=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
       - run: cargo build --locked --release --features asio
       - uses: actions/upload-artifact@v4
         with:

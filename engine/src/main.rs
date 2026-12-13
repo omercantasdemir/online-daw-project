@@ -62,12 +62,15 @@ enum Cmd {
     },
     /// Show a project's tracks and clips
     Info { dir: PathBuf },
-    /// Bounce a project to a stereo WAV
+    /// Bounce a project to a stereo WAV (or MP3 when OUT ends in .mp3)
     Render {
         dir: PathBuf,
         out: PathBuf,
         #[arg(long, default_value_t = 1.0)]
         tail: f32,
+        /// MP3 bitrate: 128, 160, 192, 224, 256 or 320
+        #[arg(long, default_value_t = 256)]
+        kbps: u32,
     },
     /// Play a test tone through the output
     Tone {
@@ -348,8 +351,13 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Render { dir, out, tail } => {
-            let b = render::bounce(&dir, &out, tail)?;
+        Cmd::Render {
+            dir,
+            out,
+            tail,
+            kbps,
+        } => {
+            let b = render::bounce(&dir, &out, tail, kbps)?;
             println!(
                 "wrote {} ({:.2} s)",
                 out.display(),

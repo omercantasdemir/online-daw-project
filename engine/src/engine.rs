@@ -383,12 +383,13 @@ impl Engine {
         })
     }
 
-    /// Bounces the current project to a stereo WAV. Returns its length in frames.
-    pub fn bounce(&self, out: &Path, tail_seconds: f32) -> Result<u64> {
+    /// Bounces the current project to a stereo WAV (or MP3 for `.mp3` paths). Returns its length
+    /// in frames.
+    pub fn bounce(&self, out: &Path, tail_seconds: f32, mp3_kbps: u32) -> Result<u64> {
         let end =
             self.project.end() + (tail_seconds.max(0.0) * self.project.sample_rate as f32) as u64;
         let buf = crate::render::render_range(&self.project, &self.pool, 0, end)?;
-        buf.write_wav(out)?;
+        crate::render::write_audio(&buf, out, mp3_kbps)?;
         Ok(buf.frames() as u64)
     }
 
