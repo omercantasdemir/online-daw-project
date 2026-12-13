@@ -1,7 +1,7 @@
 //! `daw-engine` command line: test the audio path and work with projects before the web UI exists.
 
 use anyhow::{Result, bail};
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use daw_engine::device::{AudioIo, IoConfig, list_devices};
 use daw_engine::media::{AudioBuffer, import_wav};
 use daw_engine::project::{Clip, media_dir};
@@ -308,7 +308,7 @@ fn main() -> Result<()> {
         }
         #[cfg(not(windows))]
         {
-            Cli::command().print_help()?;
+            <Cli as clap::CommandFactory>::command().print_help()?;
             return Ok(());
         }
     };
