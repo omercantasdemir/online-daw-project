@@ -1,9 +1,8 @@
 //! Minimal WebSocket server side (RFC 6455): handshake with an Origin check, text frames,
 //! ping/pong, close. Enough for one local UI talking JSON to the engine.
 //
-// QUESTION: own WebSocket vs the `tungstenite` crate. Kept dependency-free on purpose; the
-// subset here is what the UI needs (no extensions, no compression, messages ≤ 4 MB from the
-// client). Switch if we ever need more.
+// Kept in-house on purpose (decided 2026-12-13): the subset the UI needs (no extensions, no
+// compression, client messages ≤ 4 MB), plus a plain page for the pairing code.
 
 use anyhow::{Result, anyhow, bail};
 use std::io::{ErrorKind, Read, Write};
@@ -94,7 +93,8 @@ pub fn accept_key(key: &str) -> String {
     base64(&sha1(format!("{key}{GUID}").as_bytes()))
 }
 
-/// `*` matches any run of characters, e.g. `http://localhost:*`.
+/// `*` matches any run of characters except `.` and `/`, e.g. `http://localhost:*` or
+/// `https://*.example.com` (one label, so `a.evil.com.example.com` can't sneak in).
 pub fn glob(pattern: &str, s: &str) -> bool {
     match pattern.split_once('*') {
         None => pattern == s,
@@ -102,7 +102,8 @@ pub fn glob(pattern: &str, s: &str) -> bool {
             let Some(rest) = s.strip_prefix(head) else {
                 return false;
             };
-            (0..=rest.len()).any(|i| rest.is_char_boundary(i) && glob(tail, &rest[i..]))
+            let max = rest.find(['.', '/']).unwrap_or(rest.len());
+            (0..=max).any(|i| rest.is_char_boundary(i) && glob(tail, &rest[i..]))
         }
     }
 }
@@ -125,57 +126,100 @@ fn respond(stream: &mut TcpStream, status: &str) {
     );
 }
 
-/// Reads the HTTP upgrade request, checks path and Origin, answers 101.
-pub fn accept(
-    mut stream: TcpStream,
-    path: &str,
-    origin_ok: impl Fn(Option<&str>) -> bool,
-) -> Result<WsConn> {
+/// A parsed HTTP request head.
+pub struct Request {
+    pub method: String,
+    /// Path without the query string.
+    pub path: String,
+    headers: Vec<(String, String)>,
+    leftover: Vec<u8>,
+}
+
+impl Request {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Reads one request head (up to 16 KB).
+pub fn read_request(stream: &mut TcpStream) -> Result<Request> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut head = Vec::new();
     let mut byte = [0u8; 1024];
     let end = loop {
         let n = stream.read(&mut byte)?;
         if n == 0 {
-            bail!("closed during handshake");
+            bail!("closed during the request");
         }
         head.extend_from_slice(&byte[..n]);
         if let Some(i) = head.windows(4).position(|w| w == b"\r\n\r\n") {
             break i + 4;
         }
         if head.len() > MAX_HEADER {
-            respond(&mut stream, "431 Request Header Fields Too Large");
+            respond(stream, "431 Request Header Fields Too Large");
             bail!("header too large");
         }
     };
     let text = String::from_utf8_lossy(&head[..end]).to_string();
-    let request = text.split("\r\n").next().unwrap_or_default();
-    let mut parts = request.split_whitespace();
-    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let header = |name: &str| {
-        text.split("\r\n").skip(1).find_map(|l| {
-            let (k, v) = l.split_once(':')?;
-            k.trim()
-                .eq_ignore_ascii_case(name)
-                .then(|| v.trim().to_string())
+    let mut lines = text.split("\r\n");
+    let mut parts = lines.next().unwrap_or_default().split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts
+        .next()
+        .unwrap_or("")
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let headers = lines
+        .filter_map(|l| {
+            l.split_once(':')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         })
-    };
-    if method != "GET" || target.split('?').next() != Some(path) {
-        respond(&mut stream, "404 Not Found");
-        bail!("not the WebSocket path: {request}");
-    }
-    let origin = header("origin");
-    if !origin_ok(origin.as_deref()) {
+        .collect();
+    Ok(Request {
+        method,
+        path,
+        headers,
+        leftover: head[end..].to_vec(),
+    })
+}
+
+pub fn respond_status(stream: &mut TcpStream, status: &str) {
+    respond(stream, status);
+}
+
+/// A small HTML page (no caching), then the connection closes.
+pub fn respond_html(stream: &mut TcpStream, html: &str) {
+    let _ = stream.write_all(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+            html.len()
+        )
+        .as_bytes(),
+    );
+}
+
+/// Answers a WebSocket upgrade after checking Origin.
+pub fn upgrade(
+    mut stream: TcpStream,
+    req: Request,
+    origin_ok: impl Fn(Option<&str>) -> bool,
+) -> Result<WsConn> {
+    let origin = req.header("origin");
+    if !origin_ok(origin) {
         respond(&mut stream, "403 Forbidden");
         bail!("origin not allowed: {origin:?}");
     }
-    let upgrade = header("upgrade").unwrap_or_default();
-    let key = header("sec-websocket-key");
-    let version = header("sec-websocket-version").unwrap_or_default();
+    let upgrade = req.header("upgrade").unwrap_or_default();
+    let version = req.header("sec-websocket-version").unwrap_or_default();
     let (true, Some(key), "13") = (
         upgrade.eq_ignore_ascii_case("websocket"),
-        key,
-        version.as_str(),
+        req.header("sec-websocket-key"),
+        version,
     ) else {
         respond(&mut stream, "400 Bad Request");
         bail!("not a WebSocket upgrade");
@@ -183,17 +227,30 @@ pub fn accept(
     stream.write_all(
         format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
-            accept_key(&key)
+            accept_key(key)
         )
         .as_bytes(),
     )?;
-    let leftover = head[end..].to_vec();
     Ok(WsConn {
         stream,
-        buf: leftover,
+        buf: req.leftover,
         frag: Vec::new(),
         closed: false,
     })
+}
+
+/// Reads the request and upgrades it if it's a GET for `path` from an allowed origin.
+pub fn accept(
+    mut stream: TcpStream,
+    path: &str,
+    origin_ok: impl Fn(Option<&str>) -> bool,
+) -> Result<WsConn> {
+    let req = read_request(&mut stream)?;
+    if req.method != "GET" || req.path != path {
+        respond(&mut stream, "404 Not Found");
+        bail!("not the WebSocket path: {} {}", req.method, req.path);
+    }
+    upgrade(stream, req, origin_ok)
 }
 
 /// Encodes one unmasked server frame.

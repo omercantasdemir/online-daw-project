@@ -6,8 +6,8 @@
 //! result. The queue holds about one buffer, which is the only latency monitoring adds on top
 //! of the driver's own.
 //
-// QUESTION: the ASIO build needs Steinberg's ASIO SDK (its licence doesn't let us commit it) and
-// LLVM on the build machine. Build ASIO releases on your PC, or fetch the SDK in CI?
+// ASIO builds come from CI (decided 2026-12-13): cpal's build script downloads Steinberg's SDK
+// during the build; LLVM is on the Windows runner. See .github/workflows/engine.yml.
 
 use crate::renderer::{Renderer, Shared, pop_slice, push_slice};
 use anyhow::{Context, Result, anyhow, bail};
@@ -113,6 +113,13 @@ fn pick_host(cfg: &IoConfig) -> Result<cpal::Host> {
             .find(|h| h.name().eq_ignore_ascii_case(name))
             .ok_or_else(|| anyhow!("audio host {name} isn't available in this build"))?;
         return cpal::host_from_id(hid).map_err(|e| anyhow!("{e}"));
+    }
+    // An ASIO build prefers ASIO when a driver is installed (lowest latency for interfaces).
+    #[cfg(all(windows, feature = "asio"))]
+    if let Ok(h) = cpal::host_from_id(cpal::HostId::Asio) {
+        if h.default_output_device().is_some() {
+            return Ok(h);
+        }
     }
     Ok(cpal::default_host())
 }

@@ -19,12 +19,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const PROTOCOL: u32 = 1;
 pub const DEFAULT_PORT: u16 = 47_800;
 
-// QUESTION: which address will the web UI be served from (a Vercel domain? beast?)? Until we
-// decide, only localhost pages may connect by default; more can be passed with --allow-origin.
-pub const DEFAULT_ORIGINS: &[&str] = &["http://localhost:*", "http://127.0.0.1:*"];
+/// Pages allowed to connect: local development and the UI's Vercel deployments (decided
+/// 2026-12-13). More with `--allow-origin`. Pairing is still needed on top of this.
+pub const DEFAULT_ORIGINS: &[&str] = &[
+    "http://localhost:*",
+    "http://127.0.0.1:*",
+    "https://online-daw-project.vercel.app",
+    "https://online-daw-project-*-omercantasdemirs-projects.vercel.app",
+];
+
+/// Where the web UI lives (linked from the engine's local page).
+pub const UI_URL: &str = "https://online-daw-project.vercel.app";
 
 pub struct ServeOptions {
     pub port: u16,
+    /// Open the engine's local page in the browser at start.
+    pub open_page: bool,
     pub allow_origins: Vec<String>,
     pub project: Option<PathBuf>,
     pub io: Option<IoConfig>,
@@ -55,9 +65,8 @@ pub fn config_dir() -> PathBuf {
     }
 }
 
-/// 64 unpredictable bits from the standard library's randomly keyed SipHash.
-// QUESTION: good enough for local pairing tokens; the `getrandom` crate would read the OS RNG
-// directly if we want to be stricter.
+/// 64 unpredictable bits from the standard library's randomly keyed SipHash (seeded from the
+/// OS). Enough for local pairing tokens; kept dependency-free on purpose (decided 2026-12-13).
 fn random_u64() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -84,6 +93,58 @@ enum Inbound {
     Closed { id: u64 },
 }
 
+/// What the engine's local page shows (shared with the connection threads).
+#[derive(Default, Clone)]
+struct PageInfo {
+    code: String,
+    project: Option<String>,
+    audio: Option<String>,
+    clients: usize,
+}
+
+type SharedPage = std::sync::Arc<std::sync::Mutex<PageInfo>>;
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn status_page(p: &PageInfo) -> String {
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="2"><title>DAW engine</title>
+<style>body{{font-family:system-ui,sans-serif;background:#15171c;color:#e8ecf1;display:grid;place-items:center;height:100vh;margin:0}}
+.c{{background:#1c1f25;border:1px solid #2b3039;border-radius:10px;padding:24px 30px;min-width:320px}}
+.code{{font:600 40px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.25em;margin:8px 0 14px}}
+.m{{color:#8b95a1;font-size:13px;margin:4px 0}}a{{color:#4f9cf9}}</style></head>
+<body><div class="c"><div class="m">Pairing code</div><div class="code">{code}</div>
+<div class="m">Project: {project}</div><div class="m">Audio: {audio}</div><div class="m">Connected: {clients}</div>
+<p><a href="{ui}" target="_blank" rel="noopener">Open the DAW</a></p></div></body></html>"#,
+        code = html_escape(&p.code),
+        project = html_escape(p.project.as_deref().unwrap_or("none")),
+        audio = html_escape(p.audio.as_deref().unwrap_or("no device")),
+        clients = p.clients,
+        ui = UI_URL,
+    )
+}
+
+/// Opens a URL in the default browser.
+pub fn open_in_browser(url: &str) {
+    let r = if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    };
+    if let Err(e) = r {
+        eprintln!("couldn't open a browser ({e}); open {url} yourself");
+    }
+}
+
 struct Client {
     tx: Sender<String>,
     authed: bool,
@@ -104,6 +165,7 @@ struct State {
     sent_rev: u64,
     last_status: String,
     last_push: Instant,
+    page: SharedPage,
 }
 
 fn read_json(path: &Path) -> Value {
@@ -163,7 +225,7 @@ fn opt<T>(a: &Value, k: &str, f: fn(&Value, &str) -> Result<T>) -> Result<Option
 }
 
 impl State {
-    fn new(cfg_dir: PathBuf, io: Option<IoConfig>) -> Self {
+    fn new(cfg_dir: PathBuf, io: Option<IoConfig>, page: SharedPage) -> Self {
         let tokens = read_json(&cfg_dir.join("tokens.json"))
             .get("tokens")
             .and_then(Value::as_array)
@@ -187,6 +249,21 @@ impl State {
             sent_rev: 0,
             last_status: String::new(),
             last_push: Instant::now(),
+            page,
+        }
+    }
+
+    fn update_page(&self) {
+        if let Ok(mut p) = self.page.lock() {
+            p.code = self.code.clone();
+            p.project = self.dir.as_ref().map(|d| d.display().to_string());
+            p.audio = self.audio.as_ref().map(|a| {
+                format!(
+                    "{} ({} in / {} out)",
+                    a.info.output, a.info.in_channels, a.info.out_channels
+                )
+            });
+            p.clients = self.clients.values().filter(|c| c.authed).count();
         }
     }
 
@@ -330,6 +407,7 @@ impl State {
 
     /// Runs ~every 20 ms: keeps the engine going and pushes events.
     fn tick(&mut self) {
+        self.update_page();
         if let Some(r) = self.idle.as_mut() {
             r.process(&[], 0, &mut [], 2);
         }
@@ -802,12 +880,49 @@ impl State {
     }
 }
 
-fn connection(id: u64, stream: std::net::TcpStream, origins: Vec<String>, ctl: Sender<Inbound>) {
+fn connection(
+    id: u64,
+    mut stream: std::net::TcpStream,
+    origins: Vec<String>,
+    port: u16,
+    page: SharedPage,
+    ctl: Sender<Inbound>,
+) {
+    let Ok(req) = ws::read_request(&mut stream) else {
+        return;
+    };
+    // Only requests addressed to this machine by name: stops DNS-rebinding pages from reading
+    // the pairing code or talking to the engine.
+    let host_ok = req.header("host").is_some_and(|h| {
+        [
+            format!("127.0.0.1:{port}"),
+            format!("localhost:{port}"),
+            format!("[::1]:{port}"),
+        ]
+        .iter()
+        .any(|ok| ok == h)
+    });
+    if !host_ok {
+        ws::respond_status(&mut stream, "403 Forbidden");
+        return;
+    }
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/ws") => {}
+        ("GET", "/") => {
+            let info = page.lock().map(|p| p.clone()).unwrap_or_default();
+            ws::respond_html(&mut stream, &status_page(&info));
+            return;
+        }
+        _ => {
+            ws::respond_status(&mut stream, "404 Not Found");
+            return;
+        }
+    }
     let allow = |o: Option<&str>| match o {
         None => true, // not a browser (no Origin header); pairing still applies
         Some(o) => origins.iter().any(|p| ws::glob(p, o)),
     };
-    let mut conn = match ws::accept(stream, "/ws", allow) {
+    let mut conn = match ws::upgrade(stream, req, allow) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("connection refused: {e}");
@@ -843,9 +958,6 @@ fn connection(id: u64, stream: std::net::TcpStream, origins: Vec<String>, ctl: S
     let _ = ctl.send(Inbound::Closed { id });
 }
 
-// QUESTION: the pairing code is printed to the console. A tray icon / small window (and starting
-// with the OS) would suit a downloadable engine better: which do you want?
-
 /// Runs until the process is stopped.
 pub fn serve(opts: ServeOptions) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", opts.port))?;
@@ -861,24 +973,34 @@ pub fn serve_on(
     let (ctl_tx, ctl_rx) = channel::<Inbound>();
     let origins = opts.allow_origins.clone();
     let addr = listener.local_addr()?;
+    let port = addr.port();
+    let page: SharedPage = Default::default();
+    let page_for_conns = page.clone();
     std::thread::Builder::new()
         .name("daw-accept".into())
         .spawn(move || {
             for (n, s) in listener.incoming().enumerate() {
                 let Ok(s) = s else { continue };
-                let (ctl, origins) = (ctl_tx.clone(), origins.clone());
+                let (ctl, origins, page) =
+                    (ctl_tx.clone(), origins.clone(), page_for_conns.clone());
                 let _ = std::thread::Builder::new()
                     .name(format!("daw-conn-{n}"))
-                    .spawn(move || connection(n as u64 + 1, s, origins, ctl));
+                    .spawn(move || connection(n as u64 + 1, s, origins, port, page, ctl));
             }
         })?;
 
-    let mut st = State::new(opts.config_dir.clone(), opts.io.clone());
+    let mut st = State::new(opts.config_dir.clone(), opts.io.clone(), page);
     if let Some(dir) = &opts.project {
         st.open(dir, 48_000)?;
     }
+    st.update_page();
+    let local = format!("http://127.0.0.1:{port}/");
     println!("Engine listening on ws://{addr}/ws");
-    println!("Pairing code: {}", st.code);
+    println!("Pairing code: {}  (also shown at {local})", st.code);
+    println!("DAW: {UI_URL}");
+    if opts.open_page {
+        open_in_browser(&local);
+    }
     loop {
         if stop.as_ref().is_some_and(|s| s.try_recv().is_ok()) {
             st.close();
@@ -922,7 +1044,8 @@ mod tests {
             let mut s = TcpStream::connect(addr)?;
             write!(
                 s,
-                "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nOrigin: {origin}\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nOrigin: {origin}\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+                port = addr.port()
             )?;
             let mut buf = Vec::new();
             let mut b = [0u8; 4096];
@@ -1040,6 +1163,7 @@ mod tests {
         let cfg = root.join("config");
         let opts = ServeOptions {
             port: 0,
+            open_page: false,
             allow_origins: DEFAULT_ORIGINS.iter().map(|s| s.to_string()).collect(),
             project: None,
             io: None,

@@ -37,3 +37,25 @@ jobs:
             engine/target/release/daw-engine
             engine/target/release/daw-engine.exe
           if-no-files-found: ignore
+
+  asio:
+    # Windows build with the ASIO backend. cpal's build script fetches Steinberg's ASIO SDK at build
+    # time (it can't be committed); bindgen needs LLVM, which the runner has.
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: engine
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+          key: asio
+      - run: cargo build --locked --release --features asio
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daw-engine-Windows-ASIO
+          path: engine/target/release/daw-engine.exe

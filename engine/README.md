@@ -15,9 +15,9 @@ cargo test
 - **Linux:** needs the ALSA headers (`sudo apt install libasound2-dev`). Add `--features jack` for JACK /
   PipeWire's JACK API.
 - **macOS:** nothing extra. macOS asks for microphone access the first time something records.
-- **Windows:** WASAPI works out of the box. For ASIO (the low-latency path for an audio interface), build with
-  `--features asio`: it needs LLVM/Clang installed and the Steinberg ASIO SDK, with `CPAL_ASIO_DIR` pointing at
-  the unpacked SDK.
+- **Windows:** WASAPI works out of the box. The ASIO build (low latency with an audio interface) comes from CI:
+  the `daw-engine-Windows-ASIO` artifact of the `engine` workflow. It uses ASIO by default when a driver is
+  installed. Building it yourself needs `--features asio` and LLVM (cpal downloads Steinberg's SDK).
 
 ## Try it
 
@@ -32,7 +32,7 @@ daw-engine info songs/riff
 daw-engine play songs/riff
 daw-engine render songs/riff riff.wav
 daw-engine calibrate songs/riff --input 0           # loopback cable out → in 0: measures round-trip latency
-daw-engine serve --project songs/riff --audio        # the web UI's engine (prints a pairing code)
+daw-engine serve --open                              # the web UI's engine; opens its page with the pairing code
 ```
 
 Pick devices with `--in <id>` / `--out <id>` (ids from `devices`), a host with `--host asio`, and the buffer with

@@ -5,6 +5,16 @@ import { useDaw } from "@/store";
 import { S } from "@/strings";
 import s from "./ui.module.css";
 
+/** The engine's own page (pairing code, status): same host and port as the WebSocket. */
+function pageUrl(ws: string): string {
+  try {
+    const u = new URL(ws);
+    return `http://${u.host}/`;
+  } catch {
+    return "http://127.0.0.1:47800/";
+  }
+}
+
 export function ConnectScreen() {
   const { connState, url, lastError, connect, pair } = useDaw();
   const [u, setU] = useState(url);
@@ -20,7 +30,12 @@ export function ConnectScreen() {
           }}
         >
           <div className={s.title}>{S.pairTitle}</div>
-          <div className={s.muted}>{S.pairHelp}</div>
+          <div className={s.muted}>
+            {S.pairHelp}{" "}
+            <a href={pageUrl(url)} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)" }}>
+              {pageUrl(url)}
+            </a>
+          </div>
           <input className={`${s.input} ${s.code}`} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoFocus placeholder="000000" />
           {lastError && <div className={s.error}>{lastError}</div>}
           <button className={`${s.btn} ${s.on}`} disabled={code.length !== 6}>

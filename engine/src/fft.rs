@@ -1,9 +1,8 @@
 //! Small radix-2 FFT for the cab convolution (sizes are powers of two, planned once, no
 //! allocation per call).
 //
-// QUESTION: own FFT vs the `rustfft` crate. This keeps the engine dependency-free and is plenty
-// for 128-point transforms; `rustfft` would be faster (SIMD) if bigger IRs or many cab tracks
-// ever become a CPU problem.
+// Kept in-house on purpose (decided 2026-12-13): plenty for 128-point transforms. `rustfft` would
+// be the step up if long IRs or many cab tracks ever cost too much CPU.
 
 use std::ops::{Add, AddAssign, Div, Mul, Sub};
 

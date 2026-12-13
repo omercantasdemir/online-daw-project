@@ -13,8 +13,11 @@ npm test             # unit tests (Vitest)
 npm run build        # static site in out/
 ```
 
-Start the engine (`daw-engine serve`, see [../engine/README.md](../engine/README.md)), open the page and type the
-pairing code it prints. `?demo` runs an in-page mock engine instead (no audio), `?engine=ws://host:port/ws` points
+Live at https://online-daw-project.vercel.app (deployed by Vercel on every push to `main`; the project uses
+Vercel's login protection, so it opens for the account owner). Start the engine (`daw-engine serve --open`, see
+[../engine/README.md](../engine/README.md)), open the page and type the pairing code the engine's page shows.
+Chrome may ask whether this site may reach devices on the local network: allow it, that's the engine on
+127.0.0.1. `?demo` runs an in-page mock engine instead (no audio), `?engine=ws://host:port/ws` points
 at another engine address.
 
 ## What's there

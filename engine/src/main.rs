@@ -113,6 +113,9 @@ enum Cmd {
         /// Open the audio device at start (otherwise the UI chooses one)
         #[arg(long)]
         audio: bool,
+        /// Open the engine's page (pairing code, status) in the browser
+        #[arg(long)]
+        open: bool,
     },
     /// Measure the interface's round-trip latency with a loopback cable (output → input) and store
     /// it in the project
@@ -445,6 +448,7 @@ fn main() -> Result<()> {
             port,
             allow_origin,
             audio,
+            open,
         } => {
             let mut origins: Vec<String> = daw_engine::server::DEFAULT_ORIGINS
                 .iter()
@@ -453,6 +457,7 @@ fn main() -> Result<()> {
             origins.extend(allow_origin);
             daw_engine::server::serve(daw_engine::server::ServeOptions {
                 port,
+                open_page: open,
                 allow_origins: origins,
                 project,
                 io: audio.then(|| io_config(&io, 48_000, false)),
