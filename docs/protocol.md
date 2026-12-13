@@ -59,7 +59,7 @@ Every request has an `id` (number, unique per connection) and a `cmd`. The engin
 | `fx.remove` | `track_id`, `index` | – |
 | `fx.move` | `track_id`, `from`, `to` | – |
 | `media.import` | `path` (WAV on the engine's machine), `track_id` (optional), `start` | `{track_id, clip_id}`; other sample rates are resampled |
-| `media.add` | `path` (WAV on the engine's machine) | `{media, frames}`: copied into `media/` (resampled if needed) without a clip, e.g. a cab IR or a drum sample |
+| `media.add` | `path` (`.wav` or `.nam` on the engine's machine) | `{media, frames}`: copied into `media/` (WAVs resampled if needed) without a clip, e.g. a cab IR, an amp model or a drum sample |
 | `media.info` | `media` | `{media, frames, channels, sample_rate}` (files the project uses) |
 | `media.peaks` | `media`, `frames_per_peak` (16 … 2²⁰), `from`, `to` (optional) | `{media, frames_per_peak, from, channels, peaks}` |
 | `edit.undo` / `edit.redo` | – | `{done}` |
@@ -118,7 +118,10 @@ event. For drags, draw the preview locally and send one `clip.move` on drop.
   `gain {db −96…24}`, `eq {low_db, mid_db, high_db −24…24, mid_hz 100…8000}` (low shelf 120 Hz, bell, high shelf
   5 kHz), `gate {threshold_db −96…0, release_ms 1…2000}`, `delay {ms 1…2000, feedback 0…0.95, mix 0…1}`,
   `reverb {size, damping, mix 0…1}`, `cab {media, mix 0…1}` (an IR WAV imported into `media/`, first 250 ms,
-  adds 64 frames of latency). Each has `bypass`. At most 16 per track.
+  adds 64 frames of latency), `nam {media, input_db, output_db −24…24}` (a Neural Amp Modeler `.nam` model
+  in `media/`: standard / lite / feather / nano WaveNets, gated or not, and LSTMs; levelled to −18 dB by the
+  model's measured loudness; mono, sum of both sides in, same signal out). Each has `bypass`. At most 16 per
+  track.
 - Drum clips last `bars` bars at the project's tempo and time signature; each lane has `bars × steps_per_bar`
   velocities (0 = off, 1–127). `sound` is a built-in kit name (`drums.kit`) or a WAV in `media/`.
 - Pan is −1 (left) … 1 (right). Mono media uses equal-power panning (−3 dB per side at centre), stereo media uses

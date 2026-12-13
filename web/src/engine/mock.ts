@@ -500,8 +500,9 @@ export class MockEngine implements Conn {
         return { media: a.media, frames, channels: 1, sample_rate: p.sample_rate };
       }
       case "media.add": {
-        const name = `ir-${hash(String(a.path)).toString(16)}.wav`;
-        this.media[name] = Math.round(p.sample_rate * 0.1);
+        const isNam = /\.nam$/i.test(String(a.path));
+        const name = `${isNam ? "amp" : "ir"}-${hash(String(a.path)).toString(16)}.${isNam ? "nam" : "wav"}`;
+        this.media[name] = isNam ? 0 : Math.round(p.sample_rate * 0.1);
         return { media: name, frames: this.media[name] };
       }
       case "media.peaks":

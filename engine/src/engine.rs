@@ -325,10 +325,10 @@ impl Engine {
         )
     }
 
-    /// Copies a WAV into `media/` (resampled if needed) without placing it anywhere, e.g. a cab
-    /// IR or a drum sample. Returns its media name and length.
+    /// Copies a WAV (resampled if needed) or a `.nam` model into `media/` without placing it
+    /// anywhere, e.g. a cab IR, an amp model or a drum sample. Returns its media name and length.
     pub fn add_media(&self, path: &Path) -> Result<(String, u64)> {
-        crate::media::import_wav(path, &media_dir(&self.dir), self.project.sample_rate)
+        crate::media::import_file(path, &media_dir(&self.dir), self.project.sample_rate)
     }
 
     /// Waveform peaks of a media file (see `media::peaks`).

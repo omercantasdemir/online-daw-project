@@ -7,7 +7,7 @@ import { S } from "@/strings";
 import { cx } from "./cx";
 import s from "./ui.module.css";
 
-const NAMES: Record<EffectType, string> = { gain: "Gain", eq: "EQ", gate: "Noise gate", delay: "Delay", reverb: "Reverb", cab: "Cab IR" };
+const NAMES: Record<EffectType, string> = { gain: "Gain", eq: "EQ", gate: "Noise gate", delay: "Delay", reverb: "Reverb", cab: "Cab IR", nam: "NAM amp" };
 const LABELS: Record<string, string> = {
   db: "Gain",
   low_db: "Low",
@@ -21,6 +21,8 @@ const LABELS: Record<string, string> = {
   mix: "Mix",
   size: "Size",
   damping: "Damping",
+  input_db: "Input",
+  output_db: "Output",
 };
 
 function FxCard({ trackId, index, fx, count }: { trackId: number; index: number; fx: Fx; count: number }) {
@@ -57,7 +59,7 @@ function FxCard({ trackId, index, fx, count }: { trackId: number; index: number;
           ✕
         </button>
       </div>
-      {fx.type === "cab" && <span className={s.muted}>{fx.media}</span>}
+      {(fx.type === "cab" || fx.type === "nam") && <span className={s.muted}>{fx.media}</span>}
       {params.map((p) => (
         <label key={p.key} className={s.param}>
           <span>{LABELS[p.key] ?? p.key}</span>
@@ -75,15 +77,15 @@ export function Effects() {
   const project = useDaw((st) => st.project);
   const selected = useDaw((st) => st.selectedTrack);
   const run = useDaw((st) => st.run);
-  const [cabPath, setCabPath] = useState<string | null>(null);
+  const [fileFx, setFileFx] = useState<{ type: "cab" | "nam"; path: string } | null>(null);
   const t = project?.tracks.find((t) => t.id === selected);
   if (!t) return <div className={s.muted}>{S.selectTrack}</div>;
-  const addCab = async () => {
-    if (!cabPath?.trim()) return;
-    const m = await run<{ media: string }>("media.add", { path: cabPath.trim() });
+  const addFile = async () => {
+    if (!fileFx?.path.trim()) return;
+    const m = await run<{ media: string }>("media.add", { path: fileFx.path.trim() });
     if (m) {
-      await run("fx.add", { track_id: t.id, effect: { type: "cab", media: m.media, mix: 1, bypass: false } });
-      setCabPath(null);
+      await run("fx.add", { track_id: t.id, effect: { ...DEFAULT_EFFECTS[fileFx.type], media: m.media, bypass: false } });
+      setFileFx(null);
     }
   };
   return (
@@ -98,7 +100,7 @@ export function Effects() {
           value=""
           onChange={(e) => {
             const type = e.target.value as EffectType;
-            if (type === "cab") setCabPath("");
+            if (type === "cab" || type === "nam") setFileFx({ type, path: "" });
             else if (type) run("fx.add", { track_id: t.id, effect: { ...DEFAULT_EFFECTS[type], bypass: false } });
           }}
         >
@@ -109,14 +111,21 @@ export function Effects() {
             </option>
           ))}
         </select>
-        {cabPath !== null && (
+        {fileFx !== null && (
           <>
-            <input className={s.input} autoFocus value={cabPath} onChange={(e) => setCabPath(e.target.value)} placeholder={S.cabPath} onKeyDown={(e) => e.key === "Enter" && addCab()} />
+            <input
+              className={s.input}
+              autoFocus
+              value={fileFx.path}
+              onChange={(e) => setFileFx({ ...fileFx, path: e.target.value })}
+              placeholder={fileFx.type === "cab" ? S.cabPath : S.namPath}
+              onKeyDown={(e) => e.key === "Enter" && addFile()}
+            />
             <div className={s.row}>
-              <button className={cx(s.btn, s.on)} onClick={addCab}>
-                {S.loadIr}
+              <button className={cx(s.btn, s.on)} onClick={addFile}>
+                {fileFx.type === "cab" ? S.loadIr : S.loadNam}
               </button>
-              <button className={s.btn} onClick={() => setCabPath(null)}>
+              <button className={s.btn} onClick={() => setFileFx(null)}>
                 ✕
               </button>
             </div>

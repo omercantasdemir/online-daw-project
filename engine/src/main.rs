@@ -117,6 +117,15 @@ enum Cmd {
         #[arg(long)]
         open: bool,
     },
+    /// Run a WAV through a Neural Amp Modeler model (.nam) offline
+    Nam {
+        model: PathBuf,
+        input: PathBuf,
+        output: PathBuf,
+        /// Skip levelling by the model's measured loudness
+        #[arg(long)]
+        raw: bool,
+    },
     /// Measure the interface's round-trip latency with a loopback cable (output → input) and store
     /// it in the project
     Calibrate {
@@ -463,6 +472,47 @@ fn main() -> Result<()> {
                 io: audio.then(|| io_config(&io, 48_000, false)),
                 config_dir: daw_engine::server::config_dir(),
             })?;
+        }
+        Cmd::Nam {
+            model,
+            input,
+            output,
+            raw,
+        } => {
+            let spec = std::sync::Arc::new(daw_engine::nam::ModelSpec::parse(
+                &std::fs::read_to_string(&model)?,
+            )?);
+            let src = AudioBuffer::load_wav(&input)?;
+            if let Some(sr) = spec.sample_rate {
+                if (sr - src.sample_rate as f32).abs() > 0.5 {
+                    bail!("the model is {sr} Hz, the WAV {} Hz", src.sample_rate);
+                }
+            }
+            let norm = if raw {
+                1.0
+            } else {
+                spec.loudness
+                    .map_or(1.0, |l| 10f32.powf((-18.0 - l) / 20.0))
+            };
+            let mut runner = daw_engine::nam::NamRunner::new(spec.clone());
+            let mut x = src.channels[0].clone();
+            let t = Instant::now();
+            runner.process(&mut x);
+            let secs = t.elapsed().as_secs_f64();
+            x.iter_mut().for_each(|v| *v *= norm);
+            AudioBuffer {
+                sample_rate: src.sample_rate,
+                channels: vec![x],
+            }
+            .write_wav(&output)?;
+            let audio = src.frames() as f64 / src.sample_rate as f64;
+            println!(
+                "{}: {:.2} s of audio in {:.3} s ({:.0}x real time)",
+                spec.name.as_deref().unwrap_or("model"),
+                audio,
+                secs,
+                audio / secs.max(1e-9)
+            );
         }
         Cmd::Calibrate { dir, io, input } => {
             let rate = Project::load(&dir)?.sample_rate;

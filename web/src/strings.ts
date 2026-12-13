@@ -47,6 +47,8 @@ export const S = {
   bypass: "Bypass",
   cabPath: "IR .wav path on this computer",
   loadIr: "Load IR",
+  namPath: ".nam model path on this computer",
+  loadNam: "Load model",
   remove: "Remove",
   selectDrumClip: "Select a drum clip on the timeline (or add one) to edit its pattern.",
   addDrumClip: "Add a 1-bar pattern at the playhead",

@@ -31,6 +31,7 @@ daw-engine import songs/riff backing.wav --at 0
 daw-engine info songs/riff
 daw-engine play songs/riff
 daw-engine render songs/riff riff.wav
+daw-engine nam amp.nam di.wav out.wav                # run a DI through an amp model offline
 daw-engine calibrate songs/riff --input 0           # loopback cable out → in 0: measures round-trip latency
 daw-engine serve --open                              # the web UI's engine; opens its page with the pairing code
 ```
@@ -53,6 +54,7 @@ Pick devices with `--in <id>` / `--out <id>` (ids from `devices`), a host with `
 | `device` | cpal streams (input → queue → output callback → renderer) |
 | `render` | Offline bounce |
 | `fx` / `fft` | Insert effects: gain, 3-band EQ, gate, delay, reverb, cab IR (partitioned FFT convolution) |
+| `nam` | Neural Amp Modeler models (WaveNet incl. gated, LSTM), checked against a reference in `tests/` |
 | `drums` | Built-in synth kit, step patterns compiled into timed hits |
 | `calib` | Round-trip latency from chirps through a loopback cable |
 | `server` / `ws` | WebSocket API for the web UI (pairing, origin check, commands, 20 Hz events) |
@@ -66,5 +68,5 @@ make up for the interface's round-trip latency (measured calibration comes later
 
 ## Not built yet
 
-NAM amp models, MP3 export, Google Drive sync, a tray window (the pairing code is printed for now). Open questions
-are marked `QUESTION:` in the code.
+MP3 export, Google Drive sync, a tray icon (the engine has a local page with the pairing code instead). Open
+questions are marked `QUESTION:` in the code.

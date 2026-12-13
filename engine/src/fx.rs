@@ -1,9 +1,5 @@
 //! Insert effects. Built (and every buffer allocated) on the control thread; `process` and
 //! `set` run on the audio thread without allocating.
-//
-// QUESTION: Neural Amp Modeler (NAM) models aren't loaded yet. It means running their WaveNet/LSTM
-// nets on the audio thread (port the reference C++ core to Rust, or link it). Worth doing now,
-// or keep amp sims on the pedalboard and use the cab IR here?
 
 use crate::fft::{C32 as Complex32, Fft};
 use crate::media::AudioBuffer;
@@ -42,6 +38,10 @@ pub enum FxParams {
     Cab {
         mix: f32,
     },
+    Nam {
+        input_db: f32,
+        output_db: f32,
+    },
 }
 
 impl From<&Effect> for FxParams {
@@ -69,6 +69,14 @@ impl From<&Effect> for FxParams {
             Effect::Delay { ms, feedback, mix } => FxParams::Delay { ms, feedback, mix },
             Effect::Reverb { size, damping, mix } => FxParams::Reverb { size, damping, mix },
             Effect::Cab { mix, .. } => FxParams::Cab { mix },
+            Effect::Nam {
+                input_db,
+                output_db,
+                ..
+            } => FxParams::Nam {
+                input_db,
+                output_db,
+            },
         }
     }
 }
@@ -406,6 +414,56 @@ impl CabFx {
     }
 }
 
+// ---------------------------------------------------------------- NAM amp model
+
+/// Loudness a model's output is levelled to (as in the NAM plugin).
+const NAM_TARGET_DB: f32 = -18.0;
+
+struct NamFx {
+    runner: crate::nam::NamRunner,
+    input: f32,
+    output: f32,
+    norm: f32,
+    mono: Vec<f32>,
+}
+
+impl Clone for NamFx {
+    fn clone(&self) -> Self {
+        Self::new(self.runner.spec_arc(), self.input, self.output)
+    }
+}
+
+impl NamFx {
+    fn new(spec: Arc<crate::nam::ModelSpec>, input: f32, output: f32) -> Self {
+        let norm = spec.loudness.map_or(1.0, |l| db_to_gain(NAM_TARGET_DB - l));
+        Self {
+            runner: crate::nam::NamRunner::new(spec),
+            input,
+            output,
+            norm,
+            mono: vec![0.0; 2048],
+        }
+    }
+
+    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let mut done = 0;
+        while done < l.len() {
+            let n = (l.len() - done).min(self.mono.len());
+            let (lc, rc) = (&mut l[done..done + n], &mut r[done..done + n]);
+            for i in 0..n {
+                self.mono[i] = 0.5 * (lc[i] + rc[i]) * self.input;
+            }
+            self.runner.process(&mut self.mono[..n]);
+            let g = self.output * self.norm;
+            for i in 0..n {
+                lc[i] = self.mono[i] * g;
+                rc[i] = self.mono[i] * g;
+            }
+            done += n;
+        }
+    }
+}
+
 // ---------------------------------------------------------------- chain
 
 #[derive(Clone)]
@@ -416,6 +474,7 @@ enum Unit {
     Delay(DelayFx),
     Reverb(ReverbFx),
     Cab(Box<CabFx>),
+    Nam(Box<NamFx>),
 }
 
 #[derive(Clone)]
@@ -435,6 +494,7 @@ impl FxChain {
         fx: &[Fx],
         sr: u32,
         media: impl Fn(&str) -> Option<Arc<AudioBuffer>>,
+        models: impl Fn(&str) -> Option<Arc<crate::nam::ModelSpec>>,
     ) -> Result<Self> {
         let srf = sr as f32;
         let mut slots = Vec::with_capacity(fx.len());
@@ -469,6 +529,19 @@ impl FxChain {
                 Effect::Cab { media: name, mix } => {
                     let ir = media(name).ok_or_else(|| anyhow!("cab IR {name} isn't loaded"))?;
                     Unit::Cab(Box::new(CabFx::new(&ir, sr, *mix)?))
+                }
+                Effect::Nam {
+                    media: name,
+                    input_db,
+                    output_db,
+                } => {
+                    let spec =
+                        models(name).ok_or_else(|| anyhow!("amp model {name} isn't loaded"))?;
+                    Unit::Nam(Box::new(NamFx::new(
+                        spec,
+                        db_to_gain(*input_db),
+                        db_to_gain(*output_db),
+                    )))
                 }
             };
             set_unit(&mut unit, FxParams::from(&f.effect));
@@ -565,6 +638,7 @@ impl FxChain {
                     }
                 }
                 Unit::Cab(cab) => cab.process(l, r),
+                Unit::Nam(nam) => nam.process(l, r),
             }
         }
     }
@@ -592,6 +666,16 @@ fn set_unit(unit: &mut Unit, p: FxParams) {
         (Unit::Delay(d), FxParams::Delay { ms, feedback, mix }) => d.set(ms, feedback, mix),
         (Unit::Reverb(r), FxParams::Reverb { size, damping, mix }) => r.set(size, damping, mix),
         (Unit::Cab(c), FxParams::Cab { mix }) => c.mix = mix,
+        (
+            Unit::Nam(n),
+            FxParams::Nam {
+                input_db,
+                output_db,
+            },
+        ) => {
+            n.input = db_to_gain(input_db);
+            n.output = db_to_gain(output_db);
+        }
         _ => {}
     }
 }
@@ -629,6 +713,7 @@ mod tests {
             })],
             48_000,
             |_| None,
+            |_| None,
         )
         .unwrap();
         let mut l = vec![0.001; 4800];
@@ -651,6 +736,7 @@ mod tests {
             })],
             48_000,
             |_| None,
+            |_| None,
         )
         .unwrap();
         let mut l = vec![0.0; 1000];
@@ -671,6 +757,7 @@ mod tests {
                 mix: 0.5,
             })],
             48_000,
+            |_| None,
             |_| None,
         )
         .unwrap();
@@ -703,6 +790,7 @@ mod tests {
             })],
             48_000,
             |_| Some(buf.clone()),
+            |_| None,
         )
         .unwrap();
         let x: Vec<f32> = (0..1000).map(|_| rnd()).collect();
@@ -725,7 +813,8 @@ mod tests {
 
     #[test]
     fn live_retune_and_bypass() {
-        let mut c = FxChain::build(&[fx(Effect::Gain { db: -6.0 })], 48_000, |_| None).unwrap();
+        let mut c =
+            FxChain::build(&[fx(Effect::Gain { db: -6.0 })], 48_000, |_| None, |_| None).unwrap();
         let (mut l, mut r) = (vec![1.0; 4], vec![1.0; 4]);
         c.process(&mut l, &mut r);
         assert!((l[0] - db_to_gain(-6.0)).abs() < 1e-6);

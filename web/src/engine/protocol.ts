@@ -6,7 +6,8 @@ export type Effect =
   | { type: "gate"; threshold_db: number; release_ms: number }
   | { type: "delay"; ms: number; feedback: number; mix: number }
   | { type: "reverb"; size: number; damping: number; mix: number }
-  | { type: "cab"; media: string; mix: number };
+  | { type: "cab"; media: string; mix: number }
+  | { type: "nam"; media: string; input_db: number; output_db: number };
 
 export type EffectType = Effect["type"];
 export type Fx = Effect & { bypass: boolean };
@@ -129,6 +130,7 @@ export const DEFAULT_EFFECTS: Record<EffectType, Effect> = {
   delay: { type: "delay", ms: 350, feedback: 0.3, mix: 0.25 },
   reverb: { type: "reverb", size: 0.6, damping: 0.5, mix: 0.2 },
   cab: { type: "cab", media: "", mix: 1 },
+  nam: { type: "nam", media: "", input_db: 0, output_db: 0 },
 };
 
 /** Ranges per setting, as the engine validates them. */
@@ -155,6 +157,10 @@ export const EFFECT_PARAMS: Record<EffectType, { key: string; min: number; max: 
     { key: "mix", min: 0, max: 1, step: 0.01, unit: "" },
   ],
   cab: [{ key: "mix", min: 0, max: 1, step: 0.01, unit: "" }],
+  nam: [
+    { key: "input_db", min: -24, max: 24, step: 0.1, unit: "dB" },
+    { key: "output_db", min: -24, max: 24, step: 0.1, unit: "dB" },
+  ],
 };
 
 export function framesPerBar(p: Pick<Project, "sample_rate" | "tempo_bpm" | "time_signature">): number {

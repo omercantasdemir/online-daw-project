@@ -74,10 +74,12 @@ impl AudioBuffer {
     }
 }
 
-/// Media files of one project, shared with the audio thread.
+/// Media files of one project, shared with the audio thread: audio (`.wav`) and amp models
+/// (`.nam`).
 #[derive(Default, Clone)]
 pub struct MediaPool {
     files: HashMap<String, Arc<AudioBuffer>>,
+    models: HashMap<String, Arc<crate::nam::ModelSpec>>,
 }
 
 impl MediaPool {
@@ -85,8 +87,25 @@ impl MediaPool {
     pub fn sync(&mut self, project: &crate::project::Project, media_dir: &Path) -> Result<()> {
         let names = project.media_names();
         self.files.retain(|k, _| names.contains(k));
+        self.models.retain(|k, _| names.contains(k));
         for name in names {
-            if self.files.contains_key(&name) {
+            if self.files.contains_key(&name) || self.models.contains_key(&name) {
+                continue;
+            }
+            if name.ends_with(".nam") {
+                let text = std::fs::read_to_string(media_dir.join(&name))
+                    .with_context(|| format!("reading {name}"))?;
+                let spec = crate::nam::ModelSpec::parse(&text)
+                    .with_context(|| format!("loading {name}"))?;
+                if let Some(sr) = spec.sample_rate {
+                    if (sr - project.sample_rate as f32).abs() > 0.5 {
+                        bail!(
+                            "{name} was trained at {sr} Hz but the project is {} Hz",
+                            project.sample_rate
+                        );
+                    }
+                }
+                self.models.insert(name, Arc::new(spec));
                 continue;
             }
             let buf = AudioBuffer::load_wav(&media_dir.join(&name))?;
@@ -109,13 +128,54 @@ impl MediaPool {
     pub fn get(&self, name: &str) -> Option<&Arc<AudioBuffer>> {
         self.files.get(name)
     }
+
+    pub fn model(&self, name: &str) -> Option<&Arc<crate::nam::ModelSpec>> {
+        self.models.get(name)
+    }
+
+    pub fn insert_model(&mut self, name: &str, spec: crate::nam::ModelSpec) {
+        self.models.insert(name.to_string(), Arc::new(spec));
+    }
 }
 
 /// Names a finished recording by its content so the same take is stored (and synced) once.
 pub fn content_name(path: &Path) -> Result<String> {
+    content_name_ext(path, "wav")
+}
+
+pub fn content_name_ext(path: &Path, ext: &str) -> Result<String> {
     let mut h = blake3::Hasher::new();
     h.update_reader(std::fs::File::open(path)?)?;
-    Ok(format!("{}.wav", &h.finalize().to_hex()[..16]))
+    Ok(format!("{}.{ext}", &h.finalize().to_hex()[..16]))
+}
+
+/// Copies a WAV (see `import_wav`) or a `.nam` amp model into `media/`. Returns the media name
+/// and its length in frames (0 for models).
+pub fn import_file(src: &Path, media_dir: &Path, project_rate: u32) -> Result<(String, u64)> {
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "wav" | "wave" => import_wav(src, media_dir, project_rate),
+        "nam" => {
+            let spec = crate::nam::ModelSpec::parse(&std::fs::read_to_string(src)?)?;
+            if let Some(sr) = spec.sample_rate {
+                if (sr - project_rate as f32).abs() > 0.5 {
+                    bail!("this model was trained at {sr} Hz but the project is {project_rate} Hz");
+                }
+            }
+            std::fs::create_dir_all(media_dir)?;
+            let name = content_name_ext(src, "nam")?;
+            let dst = media_dir.join(&name);
+            if !dst.exists() {
+                std::fs::copy(src, &dst)?;
+            }
+            Ok((name, 0))
+        }
+        _ => bail!("only .wav and .nam files can be added"),
+    }
 }
 
 /// Band-limited resampling (windowed sinc, Blackman–Harris, 32 zero crossings each side).

@@ -140,6 +140,12 @@ pub enum Effect {
         media: String,
         mix: f32,
     },
+    /// Neural Amp Modeler model (a `.nam` in `media/`); levelled by its measured loudness.
+    Nam {
+        media: String,
+        input_db: f32,
+        output_db: f32,
+    },
 }
 
 impl Effect {
@@ -147,6 +153,7 @@ impl Effect {
     pub fn same_shape(&self, other: &Effect) -> bool {
         match (self, other) {
             (Effect::Cab { media: a, .. }, Effect::Cab { media: b, .. }) => a == b,
+            (Effect::Nam { media: a, .. }, Effect::Nam { media: b, .. }) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
@@ -179,6 +186,16 @@ impl Effect {
             }
             Effect::Cab { ref media, mix } => {
                 is_safe_media_name(media) && (0.0..=1.0).contains(&mix)
+            }
+            Effect::Nam {
+                ref media,
+                input_db,
+                output_db,
+            } => {
+                is_safe_media_name(media)
+                    && media.ends_with(".nam")
+                    && (-24.0..=24.0).contains(&input_db)
+                    && (-24.0..=24.0).contains(&output_db)
             }
         };
         if ok {
@@ -358,7 +375,7 @@ impl Project {
         for t in &self.tracks {
             v.extend(t.clips.iter().map(|c| c.media.clone()));
             v.extend(t.fx.iter().filter_map(|f| match &f.effect {
-                Effect::Cab { media, .. } => Some(media.clone()),
+                Effect::Cab { media, .. } | Effect::Nam { media, .. } => Some(media.clone()),
                 _ => None,
             }));
             v.extend(t.drums.iter().flat_map(|d| {

@@ -176,7 +176,12 @@ impl Session {
                 .iter()
                 .map(|d| SessionDrums::compile(p, d, kit, pool))
                 .collect::<Result<Vec<_>>>()?;
-            let fx = FxChain::build(&t.fx, p.sample_rate, |name| pool.get(name).cloned())?;
+            let fx = FxChain::build(
+                &t.fx,
+                p.sample_rate,
+                |name| pool.get(name).cloned(),
+                |name| pool.model(name).cloned(),
+            )?;
             tracks.push(SessionTrack {
                 id: t.id,
                 gain: db_to_gain(t.volume_db),
