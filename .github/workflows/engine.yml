@@ -66,7 +66,8 @@ jobs:
           echo "CPAL_ASIO_DIR=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
           # Newer SDKs include "host/pc/asiolist.h" from the SDK root, which asio-sys doesn't put on the include path.
           echo "CXXFLAGS=/I$(cygpath -w "$dir")" >> "$GITHUB_ENV"
-          echo "BINDGEN_EXTRA_CLANG_ARGS=-I$(cygpath -m "$dir")" >> "$GITHUB_ENV"
+          # bindgen only parses the headers; the runner's clang is older than the STL in VS 18 expects.
+          echo "BINDGEN_EXTRA_CLANG_ARGS=-I$(cygpath -m "$dir") -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" >> "$GITHUB_ENV"
       - run: cargo build --locked --release --features asio
       - uses: actions/upload-artifact@v4
         with:
