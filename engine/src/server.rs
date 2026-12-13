@@ -1180,7 +1180,7 @@ mod tests {
         );
         assert_eq!(
             r["result"]["path"],
-            json!(std::fs::canonicalize(&root).unwrap()),
+            json!(crate::fs::canonical(&root).unwrap()),
             "{r}"
         );
         assert!(

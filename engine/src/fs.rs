@@ -51,13 +51,17 @@ pub fn roots() -> Vec<PathBuf> {
     }
 }
 
+/// The full path without `.` / `..` / links, in the plain form people type (canonicalize gives
+/// `\\?\C:\…` on Windows).
+pub fn canonical(p: &Path) -> Result<PathBuf> {
+    let c = std::fs::canonicalize(p).with_context(|| format!("{}", p.display()))?;
+    Ok(PathBuf::from(c.to_string_lossy().trim_start_matches(r"\\?\")))
+}
+
 /// Lists `dir` (folders first, then files whose extension is in `exts`, all if empty).
 /// Names starting with "." are left out unless `hidden`.
 pub fn list(dir: &Path, exts: &[String], hidden: bool) -> Result<Listing> {
-    let path = std::fs::canonicalize(dir).with_context(|| format!("{}", dir.display()))?;
-    // canonicalize gives \\?\C:\… on Windows; the plain form is what people type and what
-    // the other commands get back.
-    let path = PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\"));
+    let path = canonical(dir)?;
     let mut entries = Vec::new();
     let mut truncated = false;
     for e in std::fs::read_dir(&path).with_context(|| format!("{}", path.display()))? {
@@ -126,7 +130,7 @@ mod tests {
             std::fs::write(d.join(f), b"x").unwrap();
         }
         let l = list(&d.join("Songs").join(".."), &["wav".into()], false).unwrap();
-        assert_eq!(l.path, std::fs::canonicalize(&d).unwrap());
+        assert_eq!(l.path, canonical(&d).unwrap());
         let names: Vec<_> = l.entries.iter().map(|e| (e.name.as_str(), e.dir)).collect();
         assert_eq!(names, [("Songs", true), ("a.wav", false), ("b.WAV", false)]);
         assert_eq!(l.entries[1].size, Some(1));
