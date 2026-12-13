@@ -64,6 +64,9 @@ jobs:
           dir=$(find "$RUNNER_TEMP/asiosdk" -maxdepth 2 -type d -path "*/common" -printf '%h\n' | head -1)
           test -n "$dir" && test -f "$dir/host/pc/asiolist.cpp"
           echo "CPAL_ASIO_DIR=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
+          # Newer SDKs include "host/pc/asiolist.h" from the SDK root, which asio-sys doesn't put on the include path.
+          echo "CXXFLAGS=/I$(cygpath -w "$dir")" >> "$GITHUB_ENV"
+          echo "BINDGEN_EXTRA_CLANG_ARGS=-I$(cygpath -m "$dir")" >> "$GITHUB_ENV"
       - run: cargo build --locked --release --features asio
       - uses: actions/upload-artifact@v4
         with:
