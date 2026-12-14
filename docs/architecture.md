@@ -48,3 +48,19 @@ queue drops or pads to stay near one buffer and counts an xrun.
 - Recordings are immutable and named by content hash, so each uploads to Drive once.
 - The project is compiled into a `Session` on the control thread and swapped into the audio thread whole; the old
   one is freed back on the control thread.
+
+## Planned: browser first, engine when needed
+
+The browser does what it can on its own (open, edit, play, mix, export WAV: the `wasm/` core). Where it can't
+or starts to struggle, you download / start the engine and carry on with the same project:
+
+- **Needs the engine:** recording, monitoring through the DAW, ASIO, MP3. Pressing one of these in the browser
+  offers "start the engine" (download link if it isn't installed, connect if it is).
+- **Struggling:** repeated playback underruns (the player reports them) offer "continue with the engine".
+- **Handing over:** on connecting, the open project and the media the engine doesn't have yet (names are content
+  hashes, so only missing files travel) go over the connection; the engine opens it from its disk. Going back to the
+  browser takes the engine's saved project the same way.
+- **Where the project lives:** in both places: the engine's folder on disk and a copy in the browser's storage,
+  each showing which side saved last. When the program closes, a background backup goes to Google Drive.
+
+To be built after the browser mode itself is done (needs engine commands for uploading a project and media).
