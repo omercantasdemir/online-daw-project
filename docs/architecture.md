@@ -63,4 +63,13 @@ or starts to struggle, you download / start the engine and carry on with the sam
 - **Where the project lives:** in both places: the engine's folder on disk and a copy in the browser's storage,
   each showing which side saved last. When the program closes, a background backup goes to Google Drive.
 
+- **Another computer, no engine:** open the site, sign in with Google and continue a project from Drive in the
+  browser alone (playback, pan, fades, simple effects, even on a 20-track song). So the browser talks to Drive itself
+  (Google sign-in in the page, a web OAuth client in the same Google Cloud project as the engine's desktop client, so
+  both see the same `drive.file` files) and saves back to it.
+- **Media size for that:** 20 tracks × 4 min stored as 32-bit float WAV is ~0.9 GB mono / ~1.8 GB stereo to
+  download and keep in memory, too much for a browser. Media on Drive goes as FLAC (lossless, about half), the
+  browser keeps samples as 16/24-bit in memory and downloads tracks as they're needed (waveforms first, from stored
+  peaks), and caches them in its storage so a second visit is quick.
+
 To be built after the browser mode itself is done (needs engine commands for uploading a project and media).
