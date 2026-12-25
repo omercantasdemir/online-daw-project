@@ -730,3 +730,100 @@
 .chip:focus-visible {
   outline: 1px solid var(--accent);
 }
+
+/* Tuner */
+.tuner {
+  width: min(420px, calc(100vw - 24px));
+  padding: 16px;
+  gap: 14px;
+}
+.tunerNote {
+  font-size: 96px;
+  line-height: 1;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.tunerNote sub {
+  font-size: 28px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.tunerOk {
+  color: #57c785;
+}
+.tunerScale {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  height: 44px;
+}
+.tunerScale i {
+  width: 2px;
+  margin: 0 -1px;
+  background: #4a525f;
+}
+.tunerScale b {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: #f2c94c;
+  transition: left 80ms linear;
+}
+.tunerScale .tunerNeedleOk {
+  background: #57c785;
+}
+.tunerText {
+  display: flex;
+  justify-content: space-between;
+  min-height: 20px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tunerScale b {
+    transition: none;
+  }
+}
+
+/* Count-in, over the timeline */
+.countIn {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: min(38vh, 220px);
+  font-weight: 700;
+  color: var(--rec);
+  background: rgba(10, 11, 14, 0.55);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.countBtn {
+  min-width: 62px;
+}
+.trackNameRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.trackNameRow > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.top .lineOn {
+  border-color: #f2c94c;
+  color: #f2c94c;
+}
+/* Narrower screens (an iPad): the song's name matters more than the device line. */
+@media (max-width: 1320px) {
+  .topStatus,
+  .snapLabel {
+    display: none;
+  }
+  .topTitle {
+    min-width: 48px;
+  }
+}

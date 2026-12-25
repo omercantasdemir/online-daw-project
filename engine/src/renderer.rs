@@ -3,7 +3,7 @@
 //! [`Renderer::process`] never allocates, locks or frees. The control thread talks to it only
 //! through lock-free queues ([`Command`] in, retired sessions out) and atomics ([`Shared`]).
 
-use crate::session::{Session, pan_mono};
+use crate::session::Session;
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -17,8 +17,15 @@ pub enum Command {
     Play,
     Stop,
     Locate(u64),
-    /// Start recording (and playing) from the current position.
-    Record(bool),
+    /// Start recording (and playing) from the current position, after `count_in` frames of
+    /// click when stopped. From inside `looped` (start, end): start at the loop's start and go
+    /// round it, recording every pass, until stopped.
+    Record {
+        count_in: u64,
+        looped: Option<(u64, u64)>,
+    },
+    /// Listen to an input channel for the tuner.
+    Tuner(Option<usize>),
     SetTrackGain {
         index: usize,
         gain: f32,
@@ -83,6 +90,8 @@ pub struct Shared {
     pub input_xruns: AtomicU64,
     /// Recording samples that didn't fit the disk queue (disk too slow).
     pub record_dropped: AtomicU64,
+    /// Frames of click left before recording starts.
+    pub count_in: AtomicU64,
 }
 
 impl Shared {
@@ -96,6 +105,7 @@ impl Shared {
             inputs: (0..MAX_INPUTS).map(|_| Peak::default()).collect(),
             input_xruns: AtomicU64::new(0),
             record_dropped: AtomicU64::new(0),
+            count_in: AtomicU64::new(0),
         }
     }
 }
@@ -109,6 +119,8 @@ pub enum RecEvent {
         at: u64,
         position: u64,
         channels: u16,
+        /// Going round this loop until the stop.
+        looped: Option<(u64, u64)>,
     },
     Stop {
         at: u64,
@@ -121,6 +133,8 @@ pub struct ControlEnds {
     pub retired: Consumer<Box<Session>>,
     pub rec_samples: Consumer<f32>,
     pub rec_events: Consumer<RecEvent>,
+    /// The tuner's input (mono); what doesn't fit is dropped.
+    pub tuner: Consumer<f32>,
     pub shared: Arc<Shared>,
 }
 
@@ -135,6 +149,13 @@ pub struct Renderer {
     position: u64,
     playing: bool,
     recording: bool,
+    /// The loop a recording goes round (fixed for the whole recording).
+    rec_loop: Option<(u64, u64)>,
+    /// Click before recording: frames left, and how long it is.
+    count_in: u64,
+    count_len: u64,
+    tuner: Producer<f32>,
+    tuner_input: Option<usize>,
     left: Vec<f32>,
     right: Vec<f32>,
     track_l: Vec<f32>,
@@ -149,6 +170,7 @@ impl Renderer {
         let rec_cap = (session.sample_rate as usize * 8 * record_seconds as usize).max(1 << 16);
         let (rs_tx, rs_rx) = RingBuffer::new(rec_cap);
         let (re_tx, re_rx) = RingBuffer::new(256);
+        let (tu_tx, tu_rx) = RingBuffer::new(1 << 15);
         let shared = Arc::new(Shared::new());
         let r = Self {
             session: Box::new(session),
@@ -161,6 +183,11 @@ impl Renderer {
             position: 0,
             playing: false,
             recording: false,
+            rec_loop: None,
+            count_in: 0,
+            count_len: 0,
+            tuner: tu_tx,
+            tuner_input: None,
             left: vec![0.0; MAX_BLOCK],
             right: vec![0.0; MAX_BLOCK],
             track_l: vec![0.0; MAX_BLOCK],
@@ -171,6 +198,7 @@ impl Renderer {
             retired: ret_rx,
             rec_samples: rs_rx,
             rec_events: re_rx,
+            tuner: tu_rx,
             shared,
         };
         (r, ends)
@@ -192,6 +220,7 @@ impl Renderer {
             at: self.rec_counter,
             position: self.position,
             channels: in_channels as u16,
+            looped: self.rec_loop,
         };
         if self.rec_events.push(ev).is_ok() {
             self.recording = true;
@@ -207,6 +236,7 @@ impl Renderer {
                 at: self.rec_counter,
             });
             self.recording = false;
+            self.rec_loop = None;
         }
     }
 
@@ -216,15 +246,33 @@ impl Renderer {
                 Command::Play => self.playing = true,
                 Command::Stop => {
                     self.stop_recording();
+                    self.count_in = 0;
                     self.playing = false;
                 }
                 Command::Locate(p) => {
-                    if !self.recording {
+                    if !self.recording && self.count_in == 0 {
                         self.position = p;
                     }
                 }
-                Command::Record(true) => self.start_recording(in_channels),
-                Command::Record(false) => self.stop_recording(),
+                Command::Record { count_in, looped } => {
+                    if !self.recording && self.count_in == 0 && in_channels > 0 {
+                        // Like playback: only from inside the loop, and not round a tiny one.
+                        let shortest = self.session.sample_rate as u64 / 4;
+                        let here = self.position;
+                        self.rec_loop =
+                            looped.filter(|&(a, b)| b >= a + shortest && (a..b).contains(&here));
+                        if let Some((a, _)) = self.rec_loop {
+                            self.position = a;
+                        }
+                        if count_in > 0 && !self.playing {
+                            self.count_in = count_in;
+                            self.count_len = count_in;
+                        } else {
+                            self.start_recording(in_channels);
+                        }
+                    }
+                }
+                Command::Tuner(ch) => self.tuner_input = ch,
                 Command::SetTrackGain { index, gain } => {
                     if let Some(t) = self.track(index) {
                         t.gain = gain;
@@ -293,7 +341,10 @@ impl Renderer {
         let frames = output.len() / out_channels.max(1);
         let mut done = 0;
         while done < frames {
-            let n = (frames - done).min(MAX_BLOCK);
+            let mut n = (frames - done).min(MAX_BLOCK);
+            if self.count_in > 0 {
+                n = n.min(self.count_in as usize); // recording starts exactly after the click
+            }
             let inp = if in_channels > 0 && input.len() >= (done + n) * in_channels {
                 &input[done * in_channels..(done + n) * in_channels]
             } else {
@@ -303,8 +354,15 @@ impl Renderer {
             let out = &mut output[done * out_channels..(done + n) * out_channels];
             write_out(&self.left[..n], &self.right[..n], out, out_channels);
             done += n;
+            if self.count_in > 0 {
+                self.count_in -= n as u64;
+                if self.count_in == 0 {
+                    self.start_recording(in_channels);
+                }
+            }
         }
         self.shared.position.store(self.position, Relaxed);
+        self.shared.count_in.store(self.count_in, Relaxed);
     }
 
     fn block(&mut self, input: &[f32], in_ch: usize, n: usize) {
@@ -325,6 +383,14 @@ impl Renderer {
             peak.feed(p);
         }
 
+        if let Some(ch) = self.tuner_input.filter(|&c| c < in_ch) {
+            for f in input.chunks_exact(in_ch) {
+                if self.tuner.push(f[ch]).is_err() {
+                    break;
+                }
+            }
+        }
+
         if self.recording && !input.is_empty() {
             let pushed = push_slice(&mut self.rec_samples, input);
             self.rec_counter += pushed as u64;
@@ -337,6 +403,8 @@ impl Renderer {
         // Timeline segments for this block (a loop can wrap once per block).
         let (seg1, seg2) = self.segments(n);
         let any_solo = self.session.any_solo();
+        // Going round a loop, a track plays only what's being recorded on it, not its last pass.
+        let replacing = self.recording && self.rec_loop.is_some();
         let s = &mut *self.session;
         for (ti, t) in s.tracks.iter_mut().enumerate() {
             let audible = !t.mute && (!any_solo || t.solo);
@@ -347,40 +415,37 @@ impl Renderer {
             if self.playing && audible {
                 for &(pos, off, len) in [seg1, seg2].iter().flatten() {
                     for c in &t.clips {
-                        if c.start >= pos + len as u64 {
+                        if c.start >= pos + len as u64
+                            || (replacing && t.armed && t.input.is_some())
+                        {
                             break;
                         }
-                        c.render(
-                            pos,
-                            t.pan,
-                            t.gain,
-                            &mut tl[off..off + len],
-                            &mut tr[off..off + len],
-                        );
+                        c.render(pos, &mut tl[off..off + len], &mut tr[off..off + len]);
                     }
                     for d in &t.drums {
-                        d.render(
-                            pos,
-                            t.pan,
-                            t.gain,
-                            &mut tl[off..off + len],
-                            &mut tr[off..off + len],
-                        );
+                        d.render(pos, &mut tl[off..off + len], &mut tr[off..off + len]);
                     }
                 }
             }
             if t.monitor && !t.mute && !input.is_empty() {
                 if let Some(ch) = t.input.filter(|&c| c < in_ch) {
-                    let (gl, gr) = pan_mono(t.pan);
                     for f in 0..n {
-                        let v = input[f * in_ch + ch] * t.gain;
-                        tl[f] += v * gl;
-                        tr[f] += v * gr;
+                        let v = input[f * in_ch + ch] * std::f32::consts::FRAC_1_SQRT_2;
+                        tl[f] += v;
+                        tr[f] += v;
                     }
                 }
             }
             if !t.fx.is_empty() && !t.mute {
                 t.fx.process(tl, tr);
+            }
+            // The fader comes last: turning a track down doesn't change how its amp sounds.
+            if self.playing {
+                for &(pos, off, len) in [seg1, seg2].iter().flatten() {
+                    t.fade(pos, true, &mut tl[off..off + len], &mut tr[off..off + len]);
+                }
+            } else {
+                t.fade(self.position, false, tl, tr);
             }
             let mut p = 0.0f32;
             for f in 0..n {
@@ -408,6 +473,20 @@ impl Renderer {
             }
         }
 
+        if self.count_in > 0 {
+            let from = self.count_len - self.count_in;
+            for i in 0..n {
+                let v = click(
+                    from + i as u64,
+                    s.frames_per_beat,
+                    s.beats_per_bar,
+                    s.sample_rate,
+                );
+                self.left[i] += v;
+                self.right[i] += v;
+            }
+        }
+
         let g = s.master_gain;
         let (mut pl, mut pr) = (0.0f32, 0.0f32);
         for f in 0..n {
@@ -424,6 +503,23 @@ impl Renderer {
                 Some((pos, _, len)) => pos + len as u64,
                 None => seg1.map_or(self.position, |(pos, _, len)| pos + len as u64),
             };
+            // A block that ended exactly on the loop's end: the next one starts at its start.
+            if let Some((a, b)) = self.active_loop() {
+                if self.position == b && seg1.is_some_and(|(pos, _, _)| pos < b) {
+                    self.position = a;
+                }
+            }
+        }
+    }
+
+    /// The loop being played or recorded round, if any.
+    fn active_loop(&self) -> Option<(u64, u64)> {
+        if self.recording {
+            self.rec_loop
+        } else {
+            self.session
+                .loop_range
+                .filter(|_| self.session.loop_enabled)
         }
     }
 
@@ -431,8 +527,8 @@ impl Renderer {
     #[allow(clippy::type_complexity)]
     fn segments(&self, n: usize) -> (Option<(u64, usize, usize)>, Option<(u64, usize, usize)>) {
         let pos = self.position;
-        match self.session.loop_range {
-            Some((a, b)) if self.session.loop_enabled && !self.recording && pos < b => {
+        match self.active_loop() {
+            Some((a, b)) if pos < b => {
                 let first = ((b - pos) as usize).min(n);
                 if first == n {
                     (Some((pos, 0, n)), None)
@@ -543,6 +639,10 @@ mod tests {
             input: Some(0),
             drums: Vec::new(),
             fx: Default::default(),
+            volume_line: Vec::new(),
+            pan_line: Vec::new(),
+            stereo: false,
+            at_gain: None,
             clips: vec![SessionClip {
                 media: Arc::new(AudioBuffer {
                     sample_rate: 48_000,
@@ -592,6 +692,12 @@ mod tests {
         // 3, 4 then back to 2, 3
         assert_eq!(left(&out), vec![3.0, 4.0, 2.0, 3.0]);
         assert_eq!(c.shared.position.load(Relaxed), 4);
+        // A block that ends exactly on the loop's end doesn't run past it.
+        let mut out = vec![0.0; 2];
+        r.process(&[], 0, &mut out, 2);
+        assert_eq!(c.shared.position.load(Relaxed), 2);
+        r.process(&[], 0, &mut out, 2);
+        assert_eq!(left(&out), vec![2.0]);
     }
 
     #[test]
@@ -646,7 +752,12 @@ mod tests {
     fn recording_tap_marks_takes() {
         let (mut r, mut c) = Renderer::new(Session::empty(48_000), 1);
         c.commands.push(Command::Locate(100)).ok();
-        c.commands.push(Command::Record(true)).ok();
+        c.commands
+            .push(Command::Record {
+                count_in: 0,
+                looped: None,
+            })
+            .ok();
         let input = [0.1, 0.2, 0.3, 0.4];
         let mut out = vec![0.0; 4];
         r.process(&input, 2, &mut out, 2);
@@ -657,7 +768,8 @@ mod tests {
             RecEvent::Start {
                 at: 0,
                 position: 100,
-                channels: 2
+                channels: 2,
+                looped: None,
             }
         );
         assert_eq!(c.rec_events.pop().unwrap(), RecEvent::Stop { at: 4 });
@@ -680,5 +792,106 @@ mod tests {
         c.commands.push(Command::Locate(24_000 + 2000)).ok();
         r.process(&[], 0, &mut out, 2);
         assert!(out.iter().all(|v| v.abs() < 1e-9), "silent between clicks");
+    }
+
+    #[test]
+    fn count_in_then_every_pass_of_the_loop() {
+        let mut s = session_with(vec![9.0; 16], 0);
+        s.sample_rate = 16; // so a loop of 4 frames is long enough
+        s.tracks[0].armed = true;
+        let (mut r, mut c) = Renderer::new(s, 1);
+        c.commands.push(Command::Locate(6)).ok();
+        c.commands
+            .push(Command::Record {
+                count_in: 6,
+                looped: Some((4, 8)),
+            })
+            .ok();
+        // One input channel counting frames, in blocks that don't line up with anything.
+        let mut heard = Vec::new();
+        for b in 0..5 {
+            let input: Vec<f32> = (0..5).map(|i| (b * 5 + i) as f32).collect();
+            let mut out = vec![0.0; 10];
+            r.process(&input, 1, &mut out, 2);
+            heard.extend(left(&out));
+            if b == 0 {
+                assert_eq!(c.shared.count_in.load(Relaxed), 1);
+                assert!(!c.shared.recording.load(Relaxed));
+            }
+        }
+        assert_eq!(
+            c.rec_events.pop().unwrap(),
+            RecEvent::Start {
+                at: 0,
+                position: 4,
+                channels: 1,
+                looped: Some((4, 8)),
+            }
+        );
+        // The click is frames 0–5; recording starts on 6 and goes on without a gap.
+        let mut got = [0.0; 32];
+        let n = pop_slice(&mut c.rec_samples, &mut got);
+        assert_eq!(got[..n], (6..25).map(|i| i as f32).collect::<Vec<_>>()[..]);
+        assert_eq!(c.shared.position.load(Relaxed), 4 + 19 % 4);
+        assert!(heard.iter().all(|v| *v < 9.0), "the old clip stays silent");
+        c.commands.push(Command::Stop).ok();
+        r.process(&[], 1, &mut [], 2);
+        assert_eq!(c.rec_events.pop().unwrap(), RecEvent::Stop { at: 19 });
+    }
+
+    #[test]
+    fn stop_during_the_count_in_records_nothing() {
+        let (mut r, mut c) = Renderer::new(Session::empty(48_000), 1);
+        c.commands
+            .push(Command::Record {
+                count_in: 1000,
+                looped: None,
+            })
+            .ok();
+        let mut out = vec![0.0; 200];
+        r.process(&[0.1; 100], 1, &mut out, 2);
+        c.commands.push(Command::Stop).ok();
+        for _ in 0..20 {
+            r.process(&[0.1; 100], 1, &mut out, 2);
+        }
+        assert!(c.rec_events.pop().is_err());
+        assert!(!c.shared.playing.load(Relaxed));
+    }
+
+    #[test]
+    fn volume_line_and_fader_after_the_effects() {
+        use crate::project::Point;
+        let mut s = session_with(vec![1.0; 4800], 0);
+        let t = &mut s.tracks[0];
+        t.gain = 0.5;
+        t.volume_line = vec![
+            Point { at: 0, value: 0.0 },
+            Point {
+                at: 4000,
+                value: -40.0,
+            },
+        ];
+        let (mut r, mut c) = Renderer::new(s, 1);
+        c.commands.push(Command::Play).ok();
+        let mut out = vec![0.0; 9600];
+        r.process(&[], 0, &mut out, 2);
+        for f in [0usize, 1000, 2000, 3999, 4500] {
+            let db = -(f.min(4000) as f32) / 100.0;
+            let want = 0.5 * crate::session::db_to_gain(db);
+            assert!(
+                (out[f * 2] / want - 1.0).abs() < 0.02,
+                "{f}: {} {want}",
+                out[f * 2]
+            );
+        }
+    }
+
+    #[test]
+    fn tuner_gets_its_input() {
+        let (mut r, mut c) = Renderer::new(Session::empty(48_000), 1);
+        c.commands.push(Command::Tuner(Some(1))).ok();
+        let mut out = vec![0.0; 4];
+        r.process(&[0.1, 0.2, 0.3, 0.4], 2, &mut out, 2);
+        assert_eq!((c.tuner.pop(), c.tuner.pop()), (Ok(0.2), Ok(0.4)));
     }
 }

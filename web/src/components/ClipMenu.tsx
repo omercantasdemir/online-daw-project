@@ -11,7 +11,10 @@ import s from "./ui.module.css";
 export async function runMenuAction(a: MenuAction) {
   const { run, select, setPanel } = useDaw.getState();
   if (a.kind === "cmds") {
-    for (const [cmd, args] of a.cmds) await run(cmd, args);
+    for (const [cmd, args] of a.cmds) if ((await run(cmd, args)) === undefined) return;
+    a.then?.();
+  } else if (a.kind === "call") {
+    a.run();
   } else if (a.kind === "copy-drums") {
     const r = await run<{ clip_id: number }>("drums.add", a.add);
     if (r) {

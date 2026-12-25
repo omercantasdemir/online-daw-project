@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { filterAudioFiles } from "@/browser/decode";
 import type { AudioFilesHandler } from "@/engine/conn";
 import { type Track, framesPerBar } from "@/engine/protocol";
 import { snapFrames, snapTo } from "@/lib/audio-math";
 import { useDaw } from "@/store";
 import { S } from "@/strings";
-import { THEME, TRACK_COLORS, type Preview, drawTimeline } from "@/timeline/draw";
+import { type LinePreview, THEME, TRACK_COLORS, type Preview, drawTimeline } from "@/timeline/draw";
 import {
   type DropTarget,
   RULER,
@@ -21,7 +22,8 @@ import {
   xToFrame,
   zoomAt,
 } from "@/timeline/geometry";
-import { type MenuRow, audioClipMenu, drumClipMenu } from "@/timeline/clip-menu";
+import { type MenuRow, audioClipMenu, drumClipMenu, trackMenu } from "@/timeline/clip-menu";
+import { type LineParam, addPoint, linesOf, movePoint, pointAt, yToValue } from "@/timeline/lines";
 import { ClipMenu } from "./ClipMenu";
 import { cx } from "./cx";
 import { HMeter } from "./Meter";
@@ -53,11 +55,28 @@ function TrackHeader({ t, index }: { t: Track; index: number }) {
   const inputs = useDaw((st) => st.status.audio?.in_channels ?? 2);
   const height = useDaw((st) => st.view.trackHeight);
   const [editing, setEditing] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const project = useDaw((st) => st.project);
   // Inputs, recording and monitoring are the installed engine's.
   const live = useDaw((st) => st.conn?.kind !== "browser");
   const isDrums = t.drums.length > 0 && t.clips.length === 0 && t.input == null;
   return (
-    <div className={cx(s.trackHead, selected && s.trackHeadSel)} style={{ height }} onMouseDown={() => select(useDaw.getState().selectedClip, t.id)}>
+    <div
+      className={cx(s.trackHead, selected && s.trackHeadSel)}
+      style={{ height }}
+      onMouseDown={() => select(useDaw.getState().selectedClip, t.id)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenu({ x: e.clientX, y: e.clientY });
+      }}
+    >
+      {menu &&
+        project &&
+        createPortal(
+          <ClipMenu x={menu.x} y={menu.y} rows={trackMenu(project, index, S, () => setEditing(true), (name) => useDaw.getState().notify("info", S.deleted(name)))} onClose={closeMenu} />,
+          document.body, // the headers scroll with a transform, which would carry the menu along
+        )}
       <div className={s.trackColor} style={{ background: TRACK_COLORS[index % TRACK_COLORS.length] }} />
       <div className={s.trackBody}>
         {editing ? (
@@ -72,8 +91,22 @@ function TrackHeader({ t, index }: { t: Track; index: number }) {
             onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
           />
         ) : (
-          <div className={s.trackName} onDoubleClick={() => setEditing(true)} title={S.renameTrackHelp}>
-            {t.name}
+          <div className={s.trackNameRow}>
+            <div className={s.trackName} onDoubleClick={() => setEditing(true)} title={S.renameTrackHelp}>
+              {t.name}
+            </div>
+            <button
+              className={cx(s.btn, s.small)}
+              title={S.trackMenu}
+              aria-label={`${S.trackMenu}: ${t.name}`}
+              aria-haspopup="menu"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setMenu({ x: r.left, y: r.bottom + 2 });
+              }}
+            >
+              ⋯
+            </button>
           </div>
         )}
         <div className={s.trackBtns}>
@@ -121,7 +154,8 @@ type Drag =
   | { kind: "fade"; clipId: number; which: "in" | "out" }
   | { kind: "bars"; clipId: number }
   | { kind: "ruler"; x0: number; f0: number; moved: boolean }
-  | { kind: "pan"; x0: number; start: number };
+  | { kind: "pan"; x0: number; start: number }
+  | { kind: "point"; track: number; param: LineParam; top: number };
 
 export interface ArrangeProps {
   onAudioFiles?: AudioFilesHandler;
@@ -157,6 +191,10 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
   const [loopPreview, setLoopPreview] = useState<{ start: number; end: number } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; rows: MenuRow[] } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const lineMode = useDaw((st) => st.lineMode);
+  const recordFrom = useDaw((st) => st.recordFrom);
+  const [linePreview, setLinePreview] = useState<LinePreview | null>(null);
+  const pointAdded = useRef(0);
   const drag = useRef<Drag | null>(null);
   const dragDepth = useRef(0);
 
@@ -202,8 +240,8 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const p = loopPreview ? { ...project, loop_range: loopPreview, loop_enabled: true } : project;
-    drawTimeline(ctx, { project: p, view, width: size.w, height: size.h, scrollY, position: status.position, peaks, selectedClip, preview, dropTarget: dropPreview });
-  }, [project, view, size, scrollY, status.position, peaks, peaksTick, selectedClip, preview, dropPreview, loopPreview, lang]);
+    drawTimeline(ctx, { project: p, view, width: size.w, height: size.h, scrollY, position: status.position, peaks, selectedClip, preview, dropTarget: dropPreview, lineMode, linePreview, recordFrom });
+  }, [lineMode, linePreview, recordFrom, project, view, size, scrollY, status.position, peaks, peaksTick, selectedClip, preview, dropPreview, loopPreview, lang]);
 
   if (!project) return <div className={s.empty}>{S.noProject}</div>;
 
@@ -215,10 +253,27 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
     return { x, y, cy: y < RULER ? y : y + scrollY };
   };
 
+  /** The automation point (or empty place on a line) under the pointer, while lines are shown. */
+  const lineAt = (x: number, cy: number) => {
+    const ti = trackAt(cy, view, project.tracks.length);
+    if (lineMode === "off" || ti < 0) return null;
+    const top = RULER + ti * view.trackHeight;
+    const t = project.tracks[ti];
+    const points = linesOf(t)[lineMode];
+    return { ti, t, top, param: lineMode, points, index: pointAt(points, lineMode, view, x, cy - top) };
+  };
+  const removePoint = (l: NonNullable<ReturnType<typeof lineAt>>) => run("track.automation", { track_id: l.t.id, [l.param]: l.points.filter((_, i) => i !== l.index) });
+
   // Right-click on a clip: its menu (see timeline/clip-menu.ts).
   const onContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     const { x, cy } = point(e);
+    const line = lineAt(x, cy);
+    if (line) {
+      setMenu(null);
+      if (line.index >= 0) void removePoint(line);
+      return;
+    }
     const hit = hitTest(project, view, x, cy);
     if (hit.kind === "clip" || hit.kind === "clip-start" || hit.kind === "clip-end" || hit.kind === "fade-in" || hit.kind === "fade-out") {
       const t = project.tracks[hit.track];
@@ -243,8 +298,19 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
     }
     if (e.button !== 0) return;
     const { x, cy } = point(e);
-    const hit = hitTest(project, view, x, cy);
     canvas.current!.setPointerCapture(e.pointerId);
+    const line = lineAt(x, cy);
+    if (line) {
+      select(null, line.t.id);
+      drag.current = { kind: "point", track: line.ti, param: line.param, top: line.top };
+      if (line.index >= 0) setLinePreview({ trackId: line.t.id, points: line.points, index: line.index });
+      else {
+        pointAdded.current = Date.now();
+        setLinePreview({ trackId: line.t.id, ...addPoint(line.points, { at: snapTo(xToFrame(x, view), step), value: yToValue(line.param, cy - line.top, view.trackHeight) }) });
+      }
+      return;
+    }
+    const hit = hitTest(project, view, x, cy);
     const frame = xToFrame(x, view);
     switch (hit.kind) {
       case "ruler":
@@ -305,6 +371,11 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
     const d = drag.current;
     const { x, y, cy } = point(e);
     if (!d) {
+      const line = lineAt(x, cy);
+      if (line) {
+        canvas.current!.style.cursor = line.index >= 0 ? "move" : "copy";
+        return;
+      }
       const hit = hitTest(project, view, x, cy);
       const cur = { "clip-start": "ew-resize", "clip-end": "ew-resize", "drum-end": "ew-resize", "fade-in": "crosshair", "fade-out": "crosshair", clip: "grab", drum: "grab" } as Record<string, string>;
       canvas.current!.style.cursor = cur[hit.kind] ?? "default";
@@ -312,6 +383,9 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
     }
     const frame = xToFrame(x, view);
     switch (d.kind) {
+      case "point":
+        if (linePreview) setLinePreview({ ...linePreview, points: movePoint(linePreview.points, linePreview.index, snapTo(frame, step), yToValue(d.param, cy - d.top, view.trackHeight)) });
+        break;
       case "pan":
         setView({ start: Math.max(0, d.start - (e.clientX - d.x0) * view.fpp) });
         break;
@@ -359,6 +433,15 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
     setPreview(null);
     canvas.current?.releasePointerCapture(e.pointerId);
     if (!d) return;
+    if (d.kind === "point") {
+      const lp = linePreview;
+      const t = project.tracks[d.track];
+      if (lp && t && JSON.stringify(lp.points) !== JSON.stringify(linesOf(t)[d.param])) {
+        // The preview stays until the project comes back with it, so the line doesn't jump.
+        void run("track.automation", { track_id: lp.trackId, [d.param]: lp.points }).then(() => setLinePreview(null));
+      } else setLinePreview(null);
+      return;
+    }
     if (d.kind === "ruler") {
       if (d.moved && loopPreview && loopPreview.end > loopPreview.start) run("transport.loop", { ...loopPreview, enabled: true });
       else if (!d.moved) run("transport.locate", { frame: d.f0 });
@@ -385,6 +468,12 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
 
   const onDoubleClick = (e: React.MouseEvent) => {
     const { x, cy } = point(e);
+    const line = lineAt(x, cy);
+    if (line) {
+      // The first click of this double-click may have made the point.
+      if (line.index >= 0 && Date.now() - pointAdded.current > 600) void removePoint(line);
+      return;
+    }
     const hit = hitTest(project, view, x, cy);
     if (hit.kind === "clip") run("clip.split", { clip_id: hit.clipId, at: snapTo(xToFrame(x, view), step) });
     if (hit.kind === "drum") setPanel("drums");
@@ -509,6 +598,11 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
           onWheel={onWheel}
           onContextMenu={onContextMenu}
         />
+        {Boolean(status.count_in) && (
+          <div className={s.countIn} role="status">
+            {project.time_signature[0] - ((status.count_in! - 1) % project.time_signature[0])}
+          </div>
+        )}
         {menu && <ClipMenu x={menu.x} y={menu.y} rows={menu.rows} onClose={closeMenu} />}
       </div>
     </div>

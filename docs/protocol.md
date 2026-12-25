@@ -36,11 +36,13 @@ Every request has an `id` (number, unique per connection) and a `cmd`. The engin
 | `project.set` | any of `name`, `tempo_bpm`, `time_signature` (`[4, 4]`), `record_offset_frames` | – |
 | `transport.play` / `transport.stop` | – | – |
 | `transport.locate` | `frame` | – |
-| `transport.record` | – | records armed tracks (error if none, or no input device) |
+| `transport.record` | `count_in` (bars of click first, 0–4, only when stopped) | records armed tracks (error if none, or no input device). With the loop on and the position in it: starts at the loop's start and goes round, keeping every pass |
 | `transport.loop` | `start`, `end` (or both null), `enabled` | – |
 | `transport.metronome` | `on` | – |
 | `track.add` | `name`, `input` (channel or null) | `{track_id}` |
 | `track.delete` | `track_id` | – |
+| `track.move` | `track_id`, `index` | – ; 0 = top |
+| `track.automation` | `track_id`, `volume` and / or `pan` (whole lists of `{at, value}`, `[]` clears) | – |
 | `track.set` | `track_id` + any of `name`, `volume_db`, `pan`, `mute`, `solo`, `armed`, `monitor`, `input` | – |
 | `master.set` | `volume_db` | – |
 | `clip.move` | `clip_id`, `start`, `track_id` (optional) | – |
@@ -48,7 +50,9 @@ Every request has an `id` (number, unique per connection) and a `cmd`. The engin
 | `clip.trim` | `clip_id`, `start`, `end` | – |
 | `clip.duplicate` | `clip_id`, `start` | `{clip_id}` |
 | `clip.delete` | `clip_id` | – |
-| `clip.set` | `clip_id` + any of `gain_db`, `reverse`, `fade_in`, `fade_out` | – |
+| `clip.set` | `clip_id` + any of `name`, `gain_db`, `reverse`, `fade_in`, `fade_out` | – |
+| `clip.take` | `clip_id`, `take` | plays another pass of a loop recording |
+| `clip.stretch` | `clip_id`, `speed` (0.5…2), `semitones` (−12…12) | `{media}`: the clip now plays a new file made from the original; 1 and 0 go back to it. Takes a second or more for long files |
 | `drums.kit` | – | built-in sound names |
 | `drums.add` | `track_id`, `start`, `bars` (1), `steps_per_bar` (16) | `{clip_id}`: an empty kick / snare / hat pattern |
 | `drums.set` | `clip_id` + any of `bars`, `steps_per_bar`, `gain_db`, `lanes` | resizing without `lanes` keeps steps where they still fit |
@@ -58,6 +62,12 @@ Every request has an `id` (number, unique per connection) and a `cmd`. The engin
 | `fx.set` | `track_id`, `index`, `effect` | same type → applied live, not undoable; other type → replaces the slot (undoable) |
 | `fx.remove` | `track_id`, `index` | – |
 | `fx.move` | `track_id`, `from`, `to` | – |
+| `fx.replace` | `track_id`, `effects` | swaps the whole chain |
+| `preset.list` | – | `[{id, name, fx}]`: saved tones, kept outside projects |
+| `preset.save` | `track_id`, `name` | `{id}`; the same name replaces the old one. IRs and amp models are kept with it |
+| `preset.apply` | `track_id`, `id` | swaps the track's chain (undoable), bringing its files into the project |
+| `preset.delete` | `id` | – |
+| `tuner.set` | `input` (channel, or null = off) | `tuner` events |
 | `media.import` | `path` (WAV on the engine's machine), `track_id` (optional), `start` | `{track_id, clip_id}`; other sample rates are resampled |
 | `media.add` | `path` (`.wav` or `.nam` on the engine's machine) | `{media, frames}`: copied into `media/` (WAVs resampled if needed) without a clip, e.g. a cab IR, an amp model or a drum sample |
 | `media.info` | `media` | `{media, frames, channels, sample_rate}` (files the project uses) |
@@ -93,8 +103,9 @@ Pushed without an `id`, as `{"event": …, …}`.
 | `event` | When | Fields |
 | --- | --- | --- |
 | `project` | after open and after every change (incl. undo/redo, faders and finished takes) | `project` (the whole `project.json` object, see below), `rev` (increments), `path` |
-| `status` | 20 times a second while playing, on change otherwise | `position`, `playing`, `recording`, `can_undo`, `can_redo`, `input_xruns`, `record_dropped`, `audio` (`IoInfo` or null), `project_path` |
+| `status` | 20 times a second while playing, on change otherwise | `position`, `playing`, `recording`, `count_in` (beats of click left, else 0), `can_undo`, `can_redo`, `input_xruns`, `record_dropped`, `audio` (`IoInfo` or null), `project_path` |
 | `meters` | 20 times a second | `master: [l, r]`, `tracks: [peak…]` (project track order), `inputs: [peak…]` (linear 0…1+, peak since the last message) |
+| `tuner` | about 20 times a second while the tuner is on | `hz` (null: no clear note), `clarity` (0…1), `level` (peak) |
 | `notice` | something went wrong in the background | `level` (`info`/`warn`/`error`), `text` |
 | `drive` | a Drive job ended | `op` (`login`/`push`/`list`/`pull`), `ok`, `result` (push: `{uploaded, already_there}`, list: `[{id, name}]`, pull: `{path, downloaded}`), `error` (also sent as a `notice`), `status` (as `drive.status`) |
 
@@ -116,8 +127,11 @@ event. For drags, draw the preview locally and send one `clip.move` on drop.
     "mute": false, "solo": false, "armed": true, "monitor": true, "input": 0,
     "clips": [{
       "id": 2, "media": "471eda8a81add8ed.wav", "start": 48000, "offset": 0, "length": 96000,
-      "gain_db": 0.0, "reverse": false, "fade_in": 480, "fade_out": 4800
+      "gain_db": 0.0, "reverse": false, "fade_in": 480, "fade_out": 4800, "name": "Guitar 1",
+      "takes": [{"media": "471eda8a81add8ed.wav", "offset": 0}, {"media": "471eda8a81add8ed.wav", "offset": 96000}],
+      "take": 0
     }],
+    "automation": {"volume": [{"at": 0, "value": 0.0}, {"at": 96000, "value": -6.0}], "pan": []},
     "fx": [
       {"type": "gate", "threshold_db": -50, "release_ms": 80, "bypass": false},
       {"type": "cab", "media": "9f2c41aa0b7e3d55.wav", "mix": 1.0, "bypass": false},
@@ -132,8 +146,14 @@ event. For drags, draw the preview locally and send one `clip.move` on drop.
 ```
 
 - A clip plays media frames `[offset, offset + length)` starting at timeline frame `start`; `reverse` plays that
-  region backwards. Fades are in frames from each edge.
-- Effects run in order on the track (playback and live input), before its fader meter. Types and ranges:
+  region backwards. Fades are in frames from each edge. `name` is missing in older projects.
+- `takes` (loop recordings only): every pass, `offset` = the media frame at the loop's start; `take` is the one the clip
+  plays. Splitting a clip keeps the list in both halves, so each part can use another pass.
+- `stretch {source, speed, semitones}` is there while a clip plays at another speed or pitch: `media` is then the file made
+  from `source`, and `offset` / `length` are in the made file. Take offsets always refer to the original.
+- `automation`: straight lines between points, level before the first and after the last. `volume` is in dB on top of the
+  fader (−96…12, −96 = silent), `pan` is added to the knob (−1…1).
+- Effects run in order on the track (playback and live input), before its fader, pan and meter. Types and ranges:
   `gain {db −96…24}`, `eq {low_db, mid_db, high_db −24…24, mid_hz 100…8000}` (low shelf 120 Hz, bell, high shelf
   5 kHz), `gate {threshold_db −96…0, release_ms 1…2000}`, `delay {ms 1…2000, feedback 0…0.95, mix 0…1}`,
   `reverb {size, damping, mix 0…1}`, `cab {media, mix 0…1}` (an IR WAV imported into `media/`, first 250 ms,
@@ -162,6 +182,7 @@ these differences: `path` is a project's id in the browser's storage; `project.n
 `{path}`; `render.bounce` takes `format` (`pcm16` / `pcm24` / `f32`) and downloads a WAV; `drive.client` `{client_id}`
 stores the Google OAuth web client id; `drive.pull` without `id` takes the open project's own folder; files come from
 the page (`onAudioFiles`, `addMediaFile`) instead of paths; a `drive_status` event carries upload / download progress.
+The tuner listens to the browser's microphone; saved tones are the browser's own list, apart from the engine's.
 Devices, recording, monitoring and MP3 answer "… needs the engine on this computer".
 
 ## Mocking

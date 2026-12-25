@@ -8,7 +8,9 @@ import { OpfsStore } from "@/browser/storage";
 import type { DriveProject, DriveStatus, EngineEvent, Meters, Peaks, Project, Status } from "@/engine/protocol";
 import { MeterBallistics, type Snap } from "@/lib/audio-math";
 import { PeaksCache } from "@/lib/peaks-cache";
+import { MIN_ENGINE, isOlder } from "@/lib/version";
 import type { View } from "@/timeline/geometry";
+import { LINE_MODES, type LineMode } from "@/timeline/lines";
 import { LANG_KEY, type Lang, S, applyLang, initialLang } from "@/strings";
 
 export type ConnState = "idle" | "connecting" | "pairing" | "ready" | "offline";
@@ -26,6 +28,7 @@ export const DEFAULT_URL = "ws://127.0.0.1:47800/ws";
 const TOKEN_KEY = "daw.engine.token";
 /** Where the work was done last: "browser" or "engine". */
 const MODE_KEY = "daw.mode";
+const COUNT_KEY = "daw.countin";
 
 const emptyStatus: Status = {
   position: 0,
@@ -67,6 +70,15 @@ export interface DawState {
   drive: DriveStatus | null;
   driveProjects: DriveProject[] | null;
   lang: Lang;
+  /** Bars of click before recording (0–2). */
+  countIn: number;
+  /** The automation line shown over the tracks. */
+  lineMode: LineMode;
+  tunerOpen: boolean;
+  /** What the tuner heard last. */
+  heard: { hz: number | null; clarity: number; level: number } | null;
+  /** Where the running recording started. */
+  recordFrom: number | null;
 
   /** Drive's copy was saved from somewhere else: the user picks which one goes on. */
   driveChanged: boolean;
@@ -96,6 +108,13 @@ export interface DawState {
   setSnap(s: Snap): void;
   select(clip: number | null, track?: number | null): void;
   setPanel(p: Panel): void;
+  setCountIn(bars: number): void;
+  setLineMode(m?: LineMode): void;
+  setTuner(open: boolean): void;
+  /** ●: starts recording (with the count-in), stops it, or offers the engine in the browser. */
+  record(): void;
+  /** Space: play or stop (also stops a count-in). */
+  playStop(): void;
   /** Reads the saved / browser language (after the first render, so hydration matches). */
   initLang(): void;
   setLang(l: Lang): void;
@@ -138,7 +157,8 @@ export const useDaw = create<DawState>((set, get) => {
       }
       case "status": {
         const { event: _e, ...st } = e;
-        set({ status: st });
+        const was = get().status.recording;
+        set({ status: st, recordFrom: st.recording ? (was ? get().recordFrom : st.position) : null });
         break;
       }
       case "meters": {
@@ -158,6 +178,9 @@ export const useDaw = create<DawState>((set, get) => {
         set({ meterTick: get().meterTick + 1 });
         break;
       }
+      case "tuner":
+        set({ heard: { hz: e.hz, clarity: e.clarity, level: e.level } });
+        break;
       case "notice":
         get().notify(e.level, e.text);
         break;
@@ -187,11 +210,22 @@ export const useDaw = create<DawState>((set, get) => {
 
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+  /** An older engine would drop what it doesn't know from a project. */
+  let oldEngine = false;
+  const checkVersion = (hello: { engine_version?: string } | undefined) => {
+    oldEngine = isOlder(hello?.engine_version ?? "", MIN_ENGINE);
+    if (oldEngine) get().notify("warn", S.engineTooOld);
+  };
+
   /** Once the engine is connected: hands over the browser project waiting for it, if any. */
   const deliver = async () => {
     const id = get().moving;
     const conn = get().conn;
     if (!id || !conn || conn.kind !== "engine") return;
+    if (oldEngine) {
+      set({ moving: null });
+      return;
+    }
     set({ busyText: S.movingToEngine });
     try {
       const r = await sendToEngine(conn, await OpfsStore.open(), new Links(storage()), id, (n, of) => set({ busyText: of > 0 ? `${S.movingToEngine} ${n}/${of}` : S.movingToEngine }));
@@ -256,6 +290,11 @@ export const useDaw = create<DawState>((set, get) => {
     drive: null,
     driveProjects: null,
     lang: "en",
+    countIn: 1,
+    lineMode: "off",
+    tunerOpen: false,
+    heard: null,
+    recordFrom: null,
     driveChanged: false,
     moving: null,
     busyText: null,
@@ -268,7 +307,7 @@ export const useDaw = create<DawState>((set, get) => {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
       }
-      set({ connState: "connecting", lastError: null, meters: newMeters(), project: null, status: emptyStatus, conn: null, drive: null, driveProjects: null, driveChanged: false, needEngine: false });
+      set({ connState: "connecting", lastError: null, meters: newMeters(), project: null, status: emptyStatus, conn: null, drive: null, driveProjects: null, driveChanged: false, needEngine: false, tunerOpen: false, recordFrom: null });
       old?.close();
       if (kind === "browser") {
         set({ moving: null });
@@ -312,7 +351,7 @@ export const useDaw = create<DawState>((set, get) => {
           return;
         }
         try {
-          await c.request("hello", { token, client: "web" });
+          checkVersion(await c.request("hello", { token, client: "web" }));
         } catch {
           storage()?.removeItem(TOKEN_KEY);
           set({ connState: "pairing" });
@@ -373,7 +412,8 @@ export const useDaw = create<DawState>((set, get) => {
       const c = get().conn;
       if (!c) return;
       try {
-        const r = await c.request<{ token: string }>("hello", { code: code.trim(), client: "web" });
+        const r = await c.request<{ token: string; engine_version?: string }>("hello", { code: code.trim(), client: "web" });
+        checkVersion(r);
         storage()?.setItem(TOKEN_KEY, r.token);
         storage()?.setItem(MODE_KEY, "engine");
         set({ connState: "ready", lastError: null });
@@ -441,7 +481,29 @@ export const useDaw = create<DawState>((set, get) => {
     setPanel(panel) {
       set({ panel });
     },
+    setCountIn(countIn) {
+      storage()?.setItem(COUNT_KEY, String(countIn));
+      set({ countIn });
+    },
+    setLineMode(m) {
+      set({ lineMode: m ?? LINE_MODES[(LINE_MODES.indexOf(get().lineMode) + 1) % LINE_MODES.length] });
+    },
+    setTuner(tunerOpen) {
+      set({ tunerOpen, heard: null });
+    },
+    record() {
+      const { status, conn, run, countIn } = get();
+      if (conn?.kind === "browser") get().setNeedEngine(true);
+      else if (status.recording || status.count_in) run("transport.stop");
+      else run("transport.record", { count_in: countIn });
+    },
+    playStop() {
+      const { status, run } = get();
+      run(status.playing || status.count_in ? "transport.stop" : "transport.play");
+    },
     initLang() {
+      const bars = Number(storage()?.getItem(COUNT_KEY) ?? 1);
+      if ([0, 1, 2].includes(bars)) set({ countIn: bars });
       const l = initialLang(storage()?.getItem(LANG_KEY) ?? null, typeof navigator === "undefined" ? undefined : navigator.language);
       applyLang(l);
       set({ lang: l });

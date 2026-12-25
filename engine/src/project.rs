@@ -67,7 +67,7 @@ impl Default for Master {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Track {
     pub id: u32,
     pub name: String,
@@ -97,6 +97,52 @@ pub struct Track {
     /// Insert effects, in order, on the track's playback and live input.
     #[serde(default)]
     pub fx: Vec<Fx>,
+    /// Volume and pan that change along the song.
+    #[serde(default, skip_serializing_if = "Automation::is_empty")]
+    pub automation: Automation,
+}
+
+/// Lines over the timeline, on top of the track's fader and pan knob: `volume` in dB (0 = as the
+/// fader says, −96 = silent), `pan` added to the knob. Empty = no change.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Automation {
+    #[serde(default)]
+    pub volume: Vec<Point>,
+    #[serde(default)]
+    pub pan: Vec<Point>,
+}
+
+impl Automation {
+    pub const MAX_POINTS: usize = 2000;
+
+    pub fn is_empty(&self) -> bool {
+        self.volume.is_empty() && self.pan.is_empty()
+    }
+
+    fn validate(&self) -> Result<()> {
+        for (what, points, range) in [
+            ("volume", &self.volume, -96.0..=12.0),
+            ("pan", &self.pan, -1.0..=1.0),
+        ] {
+            if points.len() > Self::MAX_POINTS {
+                bail!("more than {} {what} points", Self::MAX_POINTS);
+            }
+            if points.windows(2).any(|w| w[1].at <= w[0].at) {
+                bail!("{what} points must be in time order");
+            }
+            if points.iter().any(|p| !range.contains(&p.value)) {
+                bail!("{what} point out of range");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One automation point: straight lines run between them.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct Point {
+    pub at: u64,
+    pub value: f32,
 }
 
 /// One insert effect. Serialized flat: `{"type": "eq", "low_db": 0, …, "bypass": false}`.
@@ -235,9 +281,12 @@ impl DrumLane {
 }
 
 /// A window onto a media file placed on the timeline. Clip edits never touch the media.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Clip {
     pub id: u32,
+    /// What people read on it (the imported file's name, "Guitar 3" for a recording).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// File name inside `media/`.
     pub media: String,
     /// Timeline position of the clip's first frame.
@@ -255,11 +304,45 @@ pub struct Clip {
     pub fade_in: u64,
     #[serde(default)]
     pub fade_out: u64,
+    /// Every pass of a loop recording; the clip plays number `take`. Splitting keeps them all in
+    /// both halves, so each part of a phrase can use another pass.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<Take>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub take: usize,
+    /// Set while the clip plays at another speed or pitch: `media` is then made from `source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stretch: Option<Stretch>,
+}
+
+fn is_zero(v: &usize) -> bool {
+    *v == 0
+}
+
+/// One pass: `offset` is the media frame at the start of the loop (before any stretching).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Take {
+    pub media: String,
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Stretch {
+    /// The untouched recording.
+    pub source: String,
+    /// 1 = as recorded, 0.5 = half speed. Keeps the pitch.
+    pub speed: f64,
+    /// Keeps the length.
+    pub semitones: f64,
 }
 
 impl Clip {
     pub fn end(&self) -> u64 {
         self.start + self.length
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.stretch.as_ref().map_or(1.0, |s| s.speed)
     }
 }
 
@@ -293,16 +376,8 @@ impl Project {
         self.tracks.push(Track {
             id,
             name: name.to_string(),
-            volume_db: 0.0,
-            pan: 0.0,
-            mute: false,
-            solo: false,
-            armed: false,
-            monitor: false,
             input,
-            clips: Vec::new(),
-            drums: Vec::new(),
-            fx: Vec::new(),
+            ..Default::default()
         });
         id
     }
@@ -369,11 +444,15 @@ impl Project {
         })
     }
 
-    /// Every media file the project uses (clips, cab IRs, drum samples).
+    /// Every media file the project uses (clips and their other takes, cab IRs, drum samples).
     pub fn media_names(&self) -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
         for t in &self.tracks {
-            v.extend(t.clips.iter().map(|c| c.media.clone()));
+            for c in &t.clips {
+                v.push(c.media.clone());
+                v.extend(c.takes.iter().map(|t| t.media.clone()));
+                v.extend(c.stretch.iter().map(|s| s.source.clone()));
+            }
             v.extend(t.fx.iter().filter_map(|f| match &f.effect {
                 Effect::Cab { media, .. } | Effect::Nam { media, .. } => Some(media.clone()),
                 _ => None,
@@ -426,7 +505,22 @@ impl Project {
                 if !is_safe_media_name(&c.media) {
                     bail!("clip {} has a bad media name", c.id);
                 }
+                if c.name.chars().count() > 200 {
+                    bail!("clip {} has a very long name", c.id);
+                }
+                if c.takes.iter().any(|t| !is_safe_media_name(&t.media))
+                    || (!c.takes.is_empty() && c.take >= c.takes.len())
+                {
+                    bail!("clip {} has a bad take", c.id);
+                }
+                if let Some(s) = &c.stretch {
+                    if !is_safe_media_name(&s.source) {
+                        bail!("clip {} has a bad media name", c.id);
+                    }
+                    crate::stretch::check(s.speed, s.semitones)?;
+                }
             }
+            t.automation.validate()?;
             for f in &t.fx {
                 f.effect.validate()?;
             }
@@ -519,6 +613,7 @@ mod tests {
             reverse: false,
             fade_in: 0,
             fade_out: 0,
+            ..Default::default()
         });
         p.save(&dir).unwrap();
         let q = Project::load(&dir).unwrap();

@@ -17,9 +17,13 @@
 | `recorder` | Input capture to take files | done |
 | `project` / `edit` | JSON load/save, clip edits, undo history | done |
 | `media` | WAV in/out, content-hash names | done |
-| `render` | Offline bounce to WAV | done (MP3 later) |
+| `render` | Offline bounce to WAV | done, MP3 too |
 | `server` | WebSocket API, pairing, auth | done |
-| `fx` | Gain, EQ, reverb, delay, gate, cab IR | done (NAM planned) |
+| `fx` | Gain, EQ, reverb, delay, gate, cab IR | done |
+| `nam` | Neural Amp Modeler models | done |
+| `stretch` | Speed and pitch, offline into a new media file | done |
+| `pitch` | The tuner's note detection (YIN) | done |
+| `presets` | Saved tones: effect chains with their files, outside projects | done |
 | `drums` | Grid sequencer, synth kit and samples | done |
 | `calib` | Round-trip latency measurement | done |
 | `drive` | Google Drive (`drive.file` scope) | done |
@@ -31,7 +35,8 @@
 input callback ──► lock-free queue (≈1 buffer) ──► output callback
                                                      │
                                                      ├─ renderer.process(): clips + live input
-                                                     │    per track: volume, pan, mute/solo
+                                                     │    per track: effects, then volume and pan
+                                                     │      (fader + automation), mute/solo
                                                      │    metronome, master, meters
                                                      ├─ recording tap ──► queue ──► disk thread ──► media/<hash>.wav
                                                      └─► interface output
@@ -40,6 +45,13 @@ input callback ──► lock-free queue (≈1 buffer) ──► output callback
 Input and output are separate streams (cpal has no duplex stream). The output callback drives everything, so
 the timeline, playback and recording share one clock. When the two devices drift (different interfaces), the
 queue drops or pads to stay near one buffer and counts an xrun.
+
+**Loop recording:** the recording tap never stops while the timeline goes round, so all passes land in one file. The
+clip is a window onto one pass and lists where each starts; the interface's latency sits at the front of every window, so
+the last note of a pass isn't lost to the next one.
+
+**Speed and pitch** are worked out once, when they're set (WSOLA time stretching, then resampling for pitch), into a new
+media file. Playback costs nothing extra, and the clip remembers the original.
 
 ## Principles
 

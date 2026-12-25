@@ -206,6 +206,7 @@ mod tests {
             reverse: false,
             fade_in: 0,
             fade_out: 0,
+            ..Default::default()
         });
         (p, name, wav)
     }

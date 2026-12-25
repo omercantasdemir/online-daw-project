@@ -48,6 +48,37 @@ describe("mock engine", () => {
     expect([take.start, take.length]).toEqual([48000 * 20, 96000]);
   });
 
+  it("counts in, then keeps every pass of a loop recording", async () => {
+    const { m, last, events } = setup();
+    await m.request("track.set", { track_id: m.project.tracks[1].id, armed: true });
+    await m.request("devices.open", {});
+    await m.request("transport.loop", { start: 48000, end: 96000, enabled: true });
+    await m.request("transport.locate", { frame: 60000 });
+    await m.request("transport.record", { count_in: 1 });
+    m.tick(0.5);
+    expect(events.filter((e) => e.event === "status").at(-1)).toMatchObject({ count_in: 3, recording: false });
+    for (let i = 0; i < 3 + 5; i++) m.tick(0.5);
+    await m.request("transport.stop");
+    const c = last().tracks[1].clips.at(-1)!;
+    expect(c).toMatchObject({ start: 48000, length: 48000, take: 1 });
+    expect(c.takes?.map((t) => t.offset)).toEqual([0, 48000, 96000]);
+    await m.request("clip.take", { clip_id: c.id, take: 0 });
+    await m.request("clip.stretch", { clip_id: c.id, speed: 0.5 });
+    expect(last().tracks[1].clips.at(-1)).toMatchObject({ offset: 0, length: 96000, take: 0, stretch: { speed: 0.5 } });
+  });
+
+  it("saves tones, moves tracks and keeps automation", async () => {
+    const { m, last } = setup();
+    const [g, b] = m.project.tracks.map((t) => t.id);
+    const { id } = await m.request<{ id: string }>("preset.save", { track_id: g, name: "AJFA" });
+    await m.request("preset.apply", { track_id: b, id });
+    expect(last().tracks[1].fx).toEqual(last().tracks[0].fx);
+    await m.request("track.automation", { track_id: g, volume: [{ at: 0, value: -6 }] });
+    await m.request("track.move", { track_id: g, index: 2 });
+    expect(last().tracks.map((t) => t.name)).toEqual(["Bass", "Drums", "Guitar"]);
+    expect(last().tracks[2].automation).toEqual({ volume: [{ at: 0, value: -6 }], pan: [] });
+  });
+
   it("edits drums and effects", async () => {
     const { m, last } = setup();
     const t = m.project.tracks[2].id;

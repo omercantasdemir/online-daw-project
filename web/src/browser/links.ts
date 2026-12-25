@@ -77,11 +77,15 @@ export async function versionOf(json: string): Promise<string> {
   return Array.from(new Uint8Array(d).slice(0, 12), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Every media file a project uses (clips, cab IRs, amp models, drum samples), once each. */
+/** Every media file a project uses (clips and their other takes, cab IRs, amp models, drum samples), once each. */
 export function mediaOf(p: Pick<Project, "tracks">): string[] {
   const names = new Set<string>();
   for (const t of p.tracks) {
-    for (const c of t.clips ?? []) names.add(c.media);
+    for (const c of t.clips ?? []) {
+      names.add(c.media);
+      for (const k of c.takes ?? []) names.add(k.media);
+      if (c.stretch) names.add(c.stretch.source);
+    }
     for (const f of t.fx ?? []) if ((f.type === "cab" || f.type === "nam") && f.media) names.add(f.media);
     for (const d of t.drums ?? []) for (const l of d.lanes) if (/\.wav$/i.test(l.sound)) names.add(l.sound);
   }

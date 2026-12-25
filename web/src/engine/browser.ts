@@ -7,13 +7,14 @@ import { DriveError, GoogleDrive, GoogleSignIn, type TokenSource } from "@/brows
 import { Links, mediaOf, versionOf } from "@/browser/links";
 import { BrowserPlayer, type PlayerOptions } from "@/browser/player";
 import { newProjectId, saveIncoming } from "@/browser/save-incoming";
+import { MIC_SAMPLES, type Mic, openMic } from "@/browser/mic";
 import { type StudioFactory, type StudioLike, loadStudio } from "@/browser/studio";
 import { OpfsStore } from "@/browser/storage";
 import { type WavFormat, downloadBlob, encodeWav } from "@/browser/wav";
-import { defaultStorage } from "@/lib/file-picker";
+import { type StorageLike, defaultStorage } from "@/lib/file-picker";
 import { S } from "@/strings";
 import { type Conn, EngineError } from "./conn";
-import type { DriveEvent, DriveStatus, EngineEvent, Project, Status } from "./protocol";
+import type { DriveEvent, DriveStatus, EngineEvent, Fx, Preset, Project, Status } from "./protocol";
 
 type Args = Record<string, unknown>;
 type PlayerLike = Pick<BrowserPlayer, "start" | "stop" | "seek" | "close" | "latencySeconds">;
@@ -37,6 +38,9 @@ export interface BrowserDeps {
   clientId?: string;
   makeSignIn?: (clientId: string) => SignIn;
   makeDrive?: (t: TokenSource) => GoogleDrive;
+  mic?: () => Promise<Mic>;
+  /** Where saved tones are listed (their files are in `store`). */
+  settings?: StorageLike | null;
   /** Save this long after the last change. */
   saveMs?: number;
   /** Save to Drive this long after the last save (only for a project that's already there). */
@@ -47,7 +51,9 @@ export interface BrowserDeps {
 
 const LAST_KEY = "daw.browser.last";
 const CLIENT_KEY = "daw.drive.client";
+const PRESETS_KEY = "daw.presets";
 const TICK_MS = 50;
+const TUNER_MS = 60;
 const HISTORY_SECONDS = 2;
 const UNDERRUNS_BEFORE_HINT = 6;
 
@@ -56,6 +62,9 @@ const fail = (m: string): never => {
 };
 const str = (a: Args, k: string): string => (typeof a[k] === "string" && a[k] ? (a[k] as string) : fail(`missing \`${k}\``));
 const stem = (n: string) => n.replace(/\.[^.]+$/, "");
+
+/** The amp models and IRs saved tones need. */
+const presetMedia = (all: Preset[]): string[] => all.flatMap((p) => p.fx.flatMap((f: Fx) => ("media" in f ? [f.media] : [])));
 
 async function webLock(id: string): Promise<(() => void) | null> {
   if (typeof navigator === "undefined" || !navigator.locks) return () => {};
@@ -116,6 +125,8 @@ export class BrowserEngine implements Conn {
   private underruns = 0;
   private hinted = false;
   private closed = false;
+  private tuner: { mic: Mic; timer: ReturnType<typeof setInterval> } | null = null;
+  private tunerTurn = 0;
   private signIn: SignIn | null = null;
   private driveBusy: DriveStatus["busy"] = null;
   private driveProgress: string | null = null;
@@ -174,6 +185,7 @@ export class BrowserEngine implements Conn {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.stopTuner();
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this.onHide);
     BrowserEngine.closing = this.run(() => this.closeProject()).catch(() => {});
     for (const c of this.closers) c();
@@ -195,6 +207,8 @@ export class BrowserEngine implements Conn {
     try {
       // Drive jobs run beside everything else and answer with an event, like the engine's.
       if (cmd.startsWith("drive.")) return (await this.drive(cmd, a)) as T;
+      // So does the tuner: the browser may take its time asking for the microphone.
+      if (cmd === "tuner.set") return (await this.setTuner(a.input != null)) as T;
       return (await this.run(() => this.handle(cmd, a))) as T;
     } catch (e) {
       throw e instanceof EngineError ? e : new EngineError(e instanceof Error ? e.message : String(e));
@@ -264,6 +278,38 @@ export class BrowserEngine implements Conn {
       }
       case "render.bounce":
         return this.bounce(a);
+      case "clip.stretch":
+      case "clip.take": {
+        const s = this.open();
+        await new Promise((r) => setTimeout(r, 30)); // let the page show it's busy
+        const r = JSON.parse(s.command(cmd, JSON.stringify(a))) as unknown;
+        // The clip may play a file made just now.
+        for (const c of this.project().tracks.flatMap((t) => t.clips)) {
+          if (c.id === a.clip_id && c.stretch && !(await this.d.store.hasMedia(c.media))) await this.d.store.writeMedia(c.media, s.media_wav(c.media));
+        }
+        await this.afterChange();
+        return r;
+      }
+      case "preset.list":
+        return this.presets().sort((x, y) => x.name.localeCompare(y.name));
+      case "preset.save": {
+        const name = str(a, "name").trim();
+        const fx = this.project().tracks.find((t) => t.id === a.track_id)?.fx ?? [];
+        if (!name || fx.length === 0) fail(S.presetEmpty);
+        const all = this.presets();
+        const old = all.find((p) => p.name === name);
+        const id = old?.id ?? newProjectId();
+        this.writePresets([...all.filter((p) => p !== old), { id, name, fx }]);
+        return { id };
+      }
+      case "preset.apply": {
+        const p = this.presets().find((p) => p.id === a.id) ?? fail("no such preset");
+        for (const m of presetMedia([p])) if (!(await this.d.store.hasMedia(m))) fail(S.presetLost);
+        return this.handle("fx.replace", { track_id: a.track_id, effects: p.fx });
+      }
+      case "preset.delete":
+        this.writePresets(this.presets().filter((p) => p.id !== a.id));
+        return null;
       default: {
         const s = this.open();
         const r = JSON.parse(s.command(cmd, JSON.stringify(a))) as unknown;
@@ -271,6 +317,59 @@ export class BrowserEngine implements Conn {
         return r;
       }
     }
+  }
+
+  // ------------------------------------------------------------------ tones, tuner
+
+  private get settings(): StorageLike | null {
+    return this.d.settings === undefined ? defaultStorage() : this.d.settings;
+  }
+
+  private presets(): Preset[] {
+    try {
+      const v: unknown = JSON.parse(this.settings?.getItem(PRESETS_KEY) ?? "[]");
+      return Array.isArray(v) ? (v as Preset[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private writePresets(all: Preset[]) {
+    this.settings?.setItem(PRESETS_KEY, JSON.stringify(all));
+  }
+
+  /** The tuner listens to the microphone (or an interface the browser sees as one). */
+  private async setTuner(on: boolean) {
+    this.stopTuner();
+    if (!on) return null;
+    const turn = this.tunerTurn;
+    let mic: Mic;
+    try {
+      mic = await (this.d.mic ?? openMic)();
+    } catch {
+      return fail(S.noMic);
+    }
+    if (turn !== this.tunerTurn || this.closed) {
+      mic.close(); // switched off while the browser was asking
+      return null;
+    }
+    const buf = new Float32Array(MIC_SAMPLES);
+    const timer = setInterval(() => {
+      if (!this.studio) return;
+      mic.read(buf);
+      const p = JSON.parse(this.studio.pitch(buf, mic.sampleRate)) as { hz: number; clarity: number } | null;
+      this.emit({ event: "tuner", hz: p?.hz ?? null, clarity: p?.clarity ?? 0, level: buf.reduce((m, v) => Math.max(m, Math.abs(v)), 0) });
+    }, TUNER_MS);
+    this.tuner = { mic, timer };
+    return null;
+  }
+
+  private stopTuner() {
+    this.tunerTurn++;
+    if (!this.tuner) return;
+    clearInterval(this.tuner.timer);
+    this.tuner.mic.close();
+    this.tuner = null;
   }
 
   // ------------------------------------------------------------------ project
@@ -353,7 +452,7 @@ export class BrowserEngine implements Conn {
     await this.d.store.deleteProject(id);
     this.d.links.remove(id);
     // Media is shared by content, so only what no other project uses goes.
-    const keep = new Set<string>();
+    const keep = new Set<string>(presetMedia(this.presets()));
     for (const p of await this.d.store.listProjects()) for (const m of mediaOf(JSON.parse(await this.d.store.readProject(p.id)) as Project)) keep.add(m);
     if (this.studio) for (const m of mediaOf(this.project())) keep.add(m);
     if (this.studio && this.status().can_undo) return; // an undo may still need a file

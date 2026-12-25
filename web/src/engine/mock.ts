@@ -14,6 +14,8 @@ import {
   type FsEntry,
   type Fx,
   type Meters,
+  type Point,
+  type Preset,
   type Project,
   type Status,
 } from "./protocol";
@@ -67,12 +69,12 @@ export function demoProject(): Project {
     p.tracks.push(t);
     return t;
   };
-  const clip = (media: string, start: number, length: number): Clip => ({ id: id(), media, start, offset: 0, length, gain_db: 0, reverse: false, fade_in: 0, fade_out: 0 });
+  const clip = (name: string, media: string, start: number, length: number): Clip => ({ id: id(), name, media, start, offset: 0, length, gain_db: 0, reverse: false, fade_in: 0, fade_out: 0 });
   const g = track("Guitar", 0);
-  g.clips.push(clip("demo-guitar.wav", sr * 2, sr * 8));
+  g.clips.push(clip("Riff", "demo-guitar.wav", sr * 2, sr * 8));
   g.fx.push({ type: "gate", threshold_db: -55, release_ms: 80, bypass: false }, { type: "eq", low_db: -2, mid_db: 2, mid_hz: 900, high_db: -1, bypass: false });
   const b = track("Bass", 1);
-  b.clips.push(clip("demo-bass.wav", sr * 2, sr * 8));
+  b.clips.push(clip("Bass 1", "demo-bass.wav", sr * 2, sr * 8));
   const d = track("Drums", null);
   const steps = (on: number[]) => Array.from({ length: 32 }, (_, i) => (on.includes(i % 16) ? 110 : 0));
   d.drums.push({
@@ -114,6 +116,11 @@ export class MockEngine implements Conn {
   private timer: ReturnType<typeof setInterval> | null = null;
   private recordStart = 0;
   private takes = 0;
+  private countIn = 0;
+  private recordedFrames = 0;
+  private recordLoop: Project["loop_range"] = null;
+  private presets: Preset[] = [];
+  private tuner: ReturnType<typeof setInterval> | null = null;
   private media: Record<string, number> = { ...MEDIA_LEN };
   private drive: DriveStatus = { client: true, signed_in: false, busy: null, linked: false, config_dir: "/demo/.config/daw-engine" };
   private driveFiles: { id: string; name: string }[] = [{ id: "d1", name: "Old song" }];
@@ -130,6 +137,7 @@ export class MockEngine implements Conn {
   }
   close() {
     if (this.timer) clearInterval(this.timer);
+    if (this.tuner) clearInterval(this.tuner);
     this.timer = null;
     for (const c of this.closers) c();
   }
@@ -161,11 +169,20 @@ export class MockEngine implements Conn {
 
   /** Advances the clock by `seconds` (playhead, loop, meters). */
   tick(seconds: number) {
-    if (!this.status.playing) return;
     const p = this.project;
+    if (this.countIn > 0) {
+      const beat = 60 / p.tempo_bpm;
+      this.countIn = Math.max(0, this.countIn - seconds);
+      this.status.count_in = Math.ceil(this.countIn / beat - 1e-6);
+      if (this.countIn <= 1e-6) this.startRecording();
+      this.emitStatus();
+      return;
+    }
+    if (!this.status.playing) return;
     let pos = this.status.position + Math.round(p.sample_rate * seconds);
-    const lr = p.loop_range;
-    if (p.loop_enabled && lr && !this.status.recording && this.status.position < lr.end && pos >= lr.end) {
+    if (this.status.recording) this.recordedFrames += Math.round(p.sample_rate * seconds);
+    const lr = this.status.recording ? this.recordLoop : p.loop_enabled ? p.loop_range : null;
+    if (lr && this.status.position < lr.end && pos >= lr.end) {
       pos = lr.start + ((pos - lr.end) % (lr.end - lr.start));
     }
     this.status.position = pos;
@@ -274,6 +291,8 @@ export class MockEngine implements Conn {
         this.emitStatus();
         return null;
       case "transport.stop":
+        this.countIn = 0;
+        this.status.count_in = 0;
         if (this.status.recording) this.finishTake();
         this.status.playing = false;
         this.status.recording = false;
@@ -287,13 +306,86 @@ export class MockEngine implements Conn {
       case "transport.record": {
         if (!p.tracks.some((t) => t.armed && t.input != null)) throw new EngineError("arm a track with an input first");
         if (!this.status.audio) throw new EngineError("open an audio device with an input first");
-        this.status.recording = true;
-        this.status.playing = true;
-        this.recordStart = this.status.position;
+        this.recordLoop = p.loop_enabled && p.loop_range && this.status.position >= p.loop_range.start && this.status.position < p.loop_range.end ? { ...p.loop_range } : null;
+        if (this.recordLoop) this.status.position = this.recordLoop.start;
+        this.countIn = this.status.playing ? 0 : (((optNum(a, "count_in") ?? 0) * p.time_signature[0] * 60) / p.tempo_bpm);
+        if (this.countIn > 0) this.status.count_in = (optNum(a, "count_in") ?? 0) * p.time_signature[0];
+        else this.startRecording();
         this.startClock();
         this.emitStatus();
         return null;
       }
+      case "tuner.set":
+        if (this.tuner) clearInterval(this.tuner);
+        this.tuner = null;
+        if (a.input != null && this.autoTick) {
+          let n = 0;
+          // A string being tuned up to A.
+          this.tuner = setInterval(() => this.emit({ event: "tuner", hz: 110 * 2 ** ((-30 * Math.exp(-n++ / 25)) / 1200), clarity: 0.97, level: 0.2 }), 60);
+        }
+        return null;
+      case "preset.list":
+        return structuredClone(this.presets);
+      case "preset.save": {
+        const fx = this.track(num(a, "track_id")).fx;
+        if (fx.length === 0) throw new EngineError("this track has no effects to save");
+        const name = String(a.name);
+        const old = this.presets.find((x) => x.name === name);
+        const id = old?.id ?? `p${this.presets.length + 1}`;
+        this.presets = [...this.presets.filter((x) => x !== old), { id, name, fx: structuredClone(fx) }];
+        return { id };
+      }
+      case "preset.apply": {
+        const pr = this.presets.find((x) => x.id === a.id);
+        if (!pr) throw new EngineError("no such preset");
+        return this.handle("fx.replace", { track_id: a.track_id, effects: pr.fx });
+      }
+      case "preset.delete":
+        this.presets = this.presets.filter((x) => x.id !== a.id);
+        return null;
+      case "fx.replace":
+        this.edit(() => (this.track(num(a, "track_id")).fx = structuredClone(a.effects as Fx[])));
+        return null;
+      case "track.move":
+        this.edit((p) => {
+          const i = p.tracks.findIndex((t) => t.id === num(a, "track_id"));
+          if (i < 0) throw new EngineError("no such track");
+          const [t] = p.tracks.splice(i, 1);
+          p.tracks.splice(num(a, "index"), 0, t);
+        });
+        return null;
+      case "track.automation":
+        this.edit(() => {
+          const t = this.track(num(a, "track_id"));
+          const au = t.automation ?? { volume: [], pan: [] };
+          t.automation = { volume: (a.volume as Point[]) ?? au.volume, pan: (a.pan as Point[]) ?? au.pan };
+        });
+        return null;
+      case "clip.take":
+        this.edit(() => {
+          const { c } = this.findClip(num(a, "clip_id"));
+          const to = c.takes?.[num(a, "take")];
+          if (!c.takes || !to) throw new EngineError("no such take");
+          c.offset += Math.round((to.offset - c.takes[c.take ?? 0].offset) / (c.stretch?.speed ?? 1));
+          c.take = num(a, "take");
+        });
+        return null;
+      case "clip.stretch":
+        this.edit(() => {
+          const { c } = this.findClip(num(a, "clip_id"));
+          const was = c.stretch ?? { source: c.media, speed: 1, semitones: 0 };
+          const speed = optNum(a, "speed") ?? was.speed;
+          const semitones = optNum(a, "semitones") ?? was.semitones;
+          const k = was.speed / speed;
+          c.offset = Math.round(c.offset * k);
+          c.length = Math.round(c.length * k);
+          const plain = speed === 1 && semitones === 0;
+          c.media = plain ? was.source : `${was.source.replace(/\.wav$/, "")}-x${speed}-${semitones}.wav`;
+          this.media[c.media] ??= Math.round((this.media[was.source] ?? c.length) / speed);
+          if (plain) delete c.stretch;
+          else c.stretch = { source: was.source, speed, semitones };
+        });
+        return null;
       case "transport.loop": {
         const s = optNum(a, "start");
         const e = optNum(a, "end");
@@ -396,6 +488,7 @@ export class MockEngine implements Conn {
       case "clip.set":
         this.edit(() => {
           const { c } = this.findClip(num(a, "clip_id"));
+          if (typeof a.name === "string") c.name = a.name.trim();
           if (typeof a.gain_db === "number") c.gain_db = a.gain_db;
           if (typeof a.reverse === "boolean") c.reverse = a.reverse;
           if (typeof a.fade_in === "number") c.fade_in = a.fade_in;
@@ -506,7 +599,7 @@ export class MockEngine implements Conn {
             p.tracks.push({ id: tid, name: String(a.path).split(/[\\/]/).pop()?.replace(/\.wav$/i, "") || "Audio", volume_db: 0, pan: 0, mute: false, solo: false, armed: false, monitor: false, input: null, clips: [], drums: [], fx: [] });
           }
           const id = p.next_id++;
-          this.track(tid).clips.push({ id, media: name, start: optNum(a, "start") ?? 0, offset: 0, length: this.media[name], gain_db: 0, reverse: false, fade_in: 0, fade_out: 0 });
+          this.track(tid).clips.push({ id, name: String(a.path).split(/[\\/]/).pop()?.replace(/\.wav$/i, "") || "Audio", media: name, start: optNum(a, "start") ?? 0, offset: 0, length: this.media[name], gain_db: 0, reverse: false, fade_in: 0, fade_out: 0 });
           return { track_id: tid, clip_id: id };
         });
       }
@@ -576,14 +669,31 @@ export class MockEngine implements Conn {
     }
   }
 
+  private startRecording() {
+    this.status.recording = true;
+    this.status.playing = true;
+    this.status.count_in = 0;
+    this.recordStart = this.status.position;
+    this.recordedFrames = 0;
+  }
+
   private finishTake() {
-    const len = this.status.position - this.recordStart;
+    const len = this.recordedFrames;
     if (len <= 0) return;
+    const lr = this.recordLoop;
     this.edit((p) => {
       for (const t of p.tracks.filter((t) => t.armed && t.input != null)) {
         const name = `take-${++this.takes}.wav`;
+        if (lr && len > lr.end - lr.start) {
+          const size = lr.end - lr.start;
+          const takes = Array.from({ length: Math.ceil(len / size) }, (_, i) => ({ media: name, offset: i * size }));
+          const take = Math.floor(len / size) - 1;
+          this.media[name] = len;
+          t.clips.push({ id: p.next_id++, name: `${t.name} ${this.takes}`, media: name, start: lr.start, offset: take * size, length: size, gain_db: 0, reverse: false, fade_in: 0, fade_out: 0, takes, take });
+          continue;
+        }
         this.media[name] = len;
-        t.clips.push({ id: p.next_id++, media: name, start: Math.max(0, this.recordStart + p.record_offset_frames), offset: 0, length: len, gain_db: 0, reverse: false, fade_in: 0, fade_out: 0 });
+        t.clips.push({ id: p.next_id++, name: `${t.name} ${this.takes}`, media: name, start: Math.max(0, this.recordStart + p.record_offset_frames), offset: 0, length: len, gain_db: 0, reverse: false, fade_in: 0, fade_out: 0 });
       }
     });
   }

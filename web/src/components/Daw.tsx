@@ -10,6 +10,7 @@ import { ConnectScreen } from "./ConnectScreen";
 import { BusyCover, EngineDialog } from "./EngineDialog";
 import { Notices } from "./Notices";
 import { TopBar } from "./TopBar";
+import { Tuner } from "./Tuner";
 import s from "./ui.module.css";
 
 function useShortcuts() {
@@ -25,15 +26,15 @@ function useShortcuts() {
       const findAudio = () => project.tracks.flatMap((t) => t.clips).find((c) => c.id === selectedClip);
       const isDrum = () => project.tracks.some((t) => t.drums.some((d) => d.id === selectedClip));
       let handled = true;
-      if (e.code === "Space") run(status.playing ? "transport.stop" : "transport.play");
+      if (e.code === "Space") st.playStop();
       else if (mod && e.key.toLowerCase() === "z") run(e.shiftKey ? "edit.redo" : "edit.undo");
       else if (mod && e.key.toLowerCase() === "y") run("edit.redo");
       else if (mod && e.key.toLowerCase() === "d") {
         const c = findAudio();
         if (c) run("clip.duplicate", { clip_id: c.id, start: c.start + c.length });
       } else if (mod) handled = false;
-      else if ((e.key === "r" || e.key === "R") && st.conn?.kind === "browser") st.setNeedEngine(true);
-      else if (e.key === "r" || e.key === "R") run(status.recording ? "transport.stop" : "transport.record");
+      else if (e.key === "r" || e.key === "R") st.record();
+      else if (e.key === "a" || e.key === "A") st.setLineMode();
       else if (e.key === "k" || e.key === "K") run("transport.metronome", { on: !project.metronome });
       else if (e.key === "l" || e.key === "L") {
         if (project.loop_range) run("transport.loop", { ...project.loop_range, enabled: !project.loop_enabled });
@@ -97,6 +98,7 @@ export function Daw() {
         <div className={s.footer}>{S.shortcuts}</div>
       </div>
       <EngineDialog />
+      <Tuner />
       <BusyCover />
       <Notices />
     </div>

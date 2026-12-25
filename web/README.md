@@ -37,6 +37,8 @@ itself lasts an hour and is only kept in memory.
   scroll, follow playhead.
 - Mixer: faders, pan, mute / solo, peak meters with hold and clip lights, master.
 - Effects per track (EQ, gate, delay, reverb, gain, cab IR from a WAV path), live tweaking, bypass, reorder.
+- Recording with a count-in, round a loop with every pass kept (pick one per clip, split to mix them), tuner.
+- Volume / pan automation lines over the tracks (A), saved tones, speed and pitch per clip, track menu (order, delete).
 - Drum grid editor: lanes from the built-in kit, velocities (shift-click = accent), bars and steps per bar.
 - Clip panel (gain, fades, reverse, split, duplicate, delete) and Setup (devices, latency measurement, project
   new / open / recent, import, bounce).

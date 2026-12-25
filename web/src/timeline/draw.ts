@@ -1,9 +1,10 @@
 // Draws the timeline onto a canvas 2D context. No React, no state.
 
-import { type Clip, type DrumClip, type Project, drumLength, framesPerBar, framesPerBeat } from "@/engine/protocol";
+import { type Clip, type DrumClip, type Point, type Project, type Track, clipName, drumLength, framesPerBar, framesPerBeat } from "@/engine/protocol";
 import type { PeaksCache } from "@/lib/peaks-cache";
 import { S } from "@/strings";
 import { type DropTarget, RULER, type View, frameToX } from "./geometry";
+import { type LineMode, type LineParam, formatLineValue, linesOf, valueToY } from "./lines";
 
 export const TRACK_COLORS = ["#4f9cf9", "#f97c4f", "#57c785", "#c77dff", "#f2c94c", "#4fd1c5", "#f45b8d", "#9aa5b1"];
 
@@ -20,6 +21,7 @@ export const THEME = {
   loopEdge: "#4f9cf9",
   selected: "#ffffff",
   text: "#e8ecf1",
+  line: "#f2c94c",
 };
 
 /** Overrides drawn instead of the project while a drag is in progress. */
@@ -44,6 +46,17 @@ export interface DrawInput {
   selectedClip: number | null;
   preview: Preview | null;
   dropTarget?: DropTarget | null;
+  lineMode?: LineMode;
+  /** A line while one of its points is dragged. */
+  linePreview?: LinePreview | null;
+  /** Timeline frame where the running recording started. */
+  recordFrom?: number | null;
+}
+
+export interface LinePreview {
+  trackId: number;
+  points: Point[];
+  index: number;
 }
 
 function withPreview(c: Clip, pv: Preview | null): Clip {
@@ -111,7 +124,7 @@ function drawGrid(ctx: CanvasRenderingContext2D, d: DrawInput) {
   }
 }
 
-function drawClip(ctx: CanvasRenderingContext2D, d: DrawInput, c: Clip, top: number, h: number, color: string) {
+function drawClip(ctx: CanvasRenderingContext2D, d: DrawInput, c: Clip, t: Track, top: number, h: number, color: string) {
   const { view: v, width } = d;
   const x0 = frameToX(c.start, v);
   const x1 = frameToX(c.start + c.length, v);
@@ -167,8 +180,17 @@ function drawClip(ctx: CanvasRenderingContext2D, d: DrawInput, c: Clip, top: num
   ctx.fillStyle = THEME.bg;
   ctx.font = "11px system-ui, sans-serif";
   ctx.textBaseline = "middle";
-  const tags = [c.reverse ? S.revTag : "", c.gain_db ? `${c.gain_db > 0 ? "+" : ""}${c.gain_db.toFixed(1)} dB` : ""].filter(Boolean).join(" · ");
-  ctx.fillText(c.media.replace(/\.wav$/, "") + (tags ? `  ${tags}` : ""), x0 + 5, top + 9);
+  const st = c.stretch;
+  const tags = [
+    c.takes && c.takes.length > 1 ? S.takeOf((c.take ?? 0) + 1, c.takes.length) : "",
+    c.reverse ? S.revTag : "",
+    st && st.speed !== 1 ? `×${Number(st.speed.toFixed(2))}` : "",
+    st && st.semitones !== 0 ? `${st.semitones > 0 ? "+" : "−"}${Math.abs(st.semitones)} ${S.semitones}` : "",
+    c.gain_db ? `${c.gain_db > 0 ? "+" : ""}${c.gain_db.toFixed(1)} dB` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  ctx.fillText(clipName(c, t) + (tags ? `  ${tags}` : ""), x0 + 5, top + 9);
   ctx.restore();
   if (sel) {
     ctx.strokeStyle = THEME.selected;
@@ -225,6 +247,73 @@ function drawDrums(ctx: CanvasRenderingContext2D, d: DrawInput, dc: DrumClip, to
     ctx.lineWidth = 2;
     ctx.strokeRect(x0 + 1, top + 3, x1 - x0 - 2, h - 6);
   }
+}
+
+/** A track's volume or pan line, over its clips. */
+function drawLine(ctx: CanvasRenderingContext2D, d: DrawInput, t: Track, param: LineParam, top: number) {
+  const { view: v, width } = d;
+  const pv = d.linePreview?.trackId === t.id ? d.linePreview : null;
+  const points = pv?.points ?? linesOf(t)[param];
+  const y = (value: number) => top + valueToY(param, value, v.trackHeight);
+  ctx.fillStyle = "rgba(16, 18, 22, 0.45)";
+  ctx.fillRect(0, top, width, v.trackHeight);
+  // Where nothing changes: 0 dB, or the middle.
+  ctx.strokeStyle = "rgba(232, 236, 241, 0.18)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 4]);
+  ctx.beginPath();
+  ctx.moveTo(0, Math.round(y(0)) + 0.5);
+  ctx.lineTo(width, Math.round(y(0)) + 0.5);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = THEME.line;
+  ctx.globalAlpha = points.length > 0 ? 1 : 0.45;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, y(points[0]?.value ?? 0));
+  for (const p of points) ctx.lineTo(frameToX(p.at, v), y(p.value));
+  ctx.lineTo(width, y(points[points.length - 1]?.value ?? 0));
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  points.forEach((p, i) => {
+    const x = frameToX(p.at, v);
+    if (x < -10 || x > width + 10) return;
+    ctx.fillStyle = pv?.index === i ? "#ffffff" : THEME.line;
+    ctx.beginPath();
+    ctx.arc(x, y(p.value), pv?.index === i ? 6 : 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  if (pv) {
+    const p = points[pv.index];
+    const text = formatLineValue(param, p.value);
+    ctx.font = "600 11px system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    const w = ctx.measureText(text).width + 10;
+    const x = Math.min(width - w - 4, frameToX(p.at, v) + 10);
+    const ty = Math.max(top + 2, Math.min(top + v.trackHeight - 20, y(p.value) - 9));
+    ctx.fillStyle = "#0c0e11";
+    ctx.fillRect(x, ty, w, 18);
+    ctx.fillStyle = THEME.text;
+    ctx.fillText(text, x + 5, ty + 9);
+  }
+}
+
+/** What's being recorded right now, on the armed tracks. */
+function drawRecording(ctx: CanvasRenderingContext2D, d: DrawInput, from: number) {
+  const { project: p, view: v } = d;
+  const round = p.loop_enabled && p.loop_range && from >= p.loop_range.start && from < p.loop_range.end;
+  const start = round ? p.loop_range!.start : from;
+  p.tracks.forEach((t, i) => {
+    if (!t.armed || t.input == null) return;
+    const top = RULER + i * v.trackHeight;
+    const x0 = frameToX(start, v);
+    if (round) {
+      ctx.fillStyle = "rgba(24, 14, 16, 0.75)";
+      ctx.fillRect(x0, top + 2, frameToX(p.loop_range!.end, v) - x0, v.trackHeight - 4);
+    }
+    ctx.fillStyle = "rgba(229, 72, 77, 0.35)";
+    ctx.fillRect(x0, top + 2, Math.max(0, frameToX(d.position, v) - x0), v.trackHeight - 4);
+  });
 }
 
 function drawDropTarget(ctx: CanvasRenderingContext2D, d: DrawInput, target: DropTarget) {
@@ -306,9 +395,11 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, d: DrawInput) {
     for (const c of t.clips) {
       const pc = withPreview(c, d.preview);
       const ti = d.preview?.clipId === c.id && d.preview.track !== undefined ? d.preview.track : i;
-      drawClip(ctx, d, pc, RULER + ti * v.trackHeight, v.trackHeight, TRACK_COLORS[ti % TRACK_COLORS.length]);
+      drawClip(ctx, d, pc, t, RULER + ti * v.trackHeight, v.trackHeight, TRACK_COLORS[ti % TRACK_COLORS.length]);
     }
   });
+  if (d.recordFrom != null) drawRecording(ctx, d, d.recordFrom);
+  if (d.lineMode === "volume" || d.lineMode === "pan") for (const [i, t] of p.tracks.entries()) drawLine(ctx, d, t, d.lineMode, RULER + i * v.trackHeight);
   if (d.dropTarget) drawDropTarget(ctx, d, d.dropTarget);
   ctx.restore();
   drawRuler(ctx, d);

@@ -104,6 +104,17 @@ impl AudioBuffer {
     }
 }
 
+/// `buf` at another speed and pitch: its media name, WAV file and audio.
+pub fn stretched(
+    buf: &AudioBuffer,
+    speed: f64,
+    semitones: f64,
+) -> Result<(String, Vec<u8>, AudioBuffer)> {
+    let out = crate::stretch::stretch(buf, speed, semitones);
+    let bytes = out.wav_bytes()?;
+    Ok((content_name_bytes(&bytes, "wav"), bytes, out))
+}
+
 /// Media files of one project, shared with the audio thread: audio (`.wav`) and amp models
 /// (`.nam`).
 #[derive(Default, Clone)]
@@ -239,7 +250,13 @@ pub fn resample(buf: &AudioBuffer, to: u32) -> AudioBuffer {
         b.sample_rate = to;
         return b;
     }
-    let ratio = to as f64 / buf.sample_rate as f64;
+    let mut out = resample_by(buf, to as f64 / buf.sample_rate as f64);
+    out.sample_rate = to;
+    out
+}
+
+/// The same filter by any ratio (output frames per input frame); the rate tag stays.
+pub fn resample_by(buf: &AudioBuffer, ratio: f64) -> AudioBuffer {
     let cutoff = ratio.min(1.0) * 0.97; // a little below Nyquist of the lower rate
     let zeros = 32.0;
     let half = zeros / cutoff; // filter half-width in input samples
@@ -260,6 +277,18 @@ pub fn resample(buf: &AudioBuffer, to: u32) -> AudioBuffer {
             (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
         }
     };
+    // The filter at 1024 places between two input samples; a straight line between neighbours is
+    // exact to about -120 dB.
+    const PHASES: usize = 1024;
+    let reach = half.ceil() as i64;
+    let taps = 2 * reach as usize;
+    let table: Vec<f32> = (0..=PHASES)
+        .flat_map(|p| {
+            let frac = p as f64 / PHASES as f64;
+            (0..taps as i64).map(move |k| frac - (k - reach + 1) as f64)
+        })
+        .map(|d| (cutoff * sinc(cutoff * d) * window(d)) as f32)
+        .collect();
     let channels = buf
         .channels
         .iter()
@@ -267,20 +296,28 @@ pub fn resample(buf: &AudioBuffer, to: u32) -> AudioBuffer {
             (0..out_frames)
                 .map(|n| {
                     let t = n as f64 / ratio;
-                    let lo = (t - half).ceil().max(0.0) as usize;
-                    let hi = ((t + half).floor() as usize).min(src.len() - 1);
-                    let mut acc = 0.0f64;
-                    for (k, &x) in src.iter().enumerate().take(hi + 1).skip(lo) {
-                        let d = t - k as f64;
-                        acc += x as f64 * cutoff * sinc(cutoff * d) * window(d);
-                    }
-                    acc as f32
+                    let whole = t.floor();
+                    let at = (t - whole) * PHASES as f64;
+                    let p = (at as usize).min(PHASES - 1);
+                    let mix = (at - p as f64) as f32;
+                    let a = &table[p * taps..(p + 1) * taps];
+                    let b = &table[(p + 1) * taps..(p + 2) * taps];
+                    let first = whole as i64 - reach + 1;
+                    let skip = (-first).max(0) as usize;
+                    let from = first.max(0) as usize;
+                    let used = src.len().saturating_sub(from).min(taps - skip.min(taps));
+                    src[from.min(src.len())..][..used]
+                        .iter()
+                        .zip(&a[skip.min(taps)..])
+                        .zip(&b[skip.min(taps)..])
+                        .map(|((x, a), b)| x * (a + (b - a) * mix))
+                        .sum::<f32>()
                 })
                 .collect()
         })
         .collect();
     AudioBuffer {
-        sample_rate: to,
+        sample_rate: buf.sample_rate,
         channels,
     }
 }

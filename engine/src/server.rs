@@ -5,6 +5,7 @@
 use crate::api::{bool_, f32_, opt, str_, u32_, u64_};
 use crate::device::{AudioIo, IoConfig, list_devices};
 use crate::engine::Engine;
+use crate::presets::Presets;
 use crate::renderer::Renderer;
 use crate::ws::{self, Event};
 use anyhow::{Result, anyhow, bail};
@@ -165,6 +166,8 @@ struct State {
     last_status: String,
     last_push: Instant,
     page: SharedPage,
+    /// The input the tuner listens to, kept across device changes.
+    tuner: Option<u16>,
     /// A project arriving from the browser (transfer.begin … transfer.finish).
     incoming: Option<crate::transfer::Incoming>,
     /// A Google Drive job running in the background: (what, its answer).
@@ -219,6 +222,7 @@ impl State {
             last_push: Instant::now(),
             page,
             incoming: None,
+            tuner: None,
             drive_job: None,
         }
     }
@@ -246,7 +250,8 @@ impl State {
     /// Closes what's open (saving it), opens `dir` and starts the device if one is chosen.
     fn open(&mut self, dir: &Path, new_rate: u32) -> Result<()> {
         self.close();
-        let (engine, renderer) = Engine::open(dir, new_rate)?;
+        let (mut engine, renderer) = Engine::open(dir, new_rate)?;
+        engine.set_tuner(self.tuner);
         self.dir = Some(dir.to_path_buf());
         self.engine = Some(engine);
         self.sent_rev = 0;
@@ -302,7 +307,8 @@ impl State {
             e.save_now();
         }
         match Engine::open(&dir, 48_000) {
-            Ok((e, r)) => {
+            Ok((mut e, r)) => {
+                e.set_tuner(self.tuner);
                 self.engine = Some(e);
                 self.idle = Some(r);
                 self.sent_rev = 0;
@@ -475,6 +481,11 @@ impl State {
                 }
                 self.sent_rev = rev;
             }
+        }
+        if let Some((pitch, level)) = self.engine.as_mut().and_then(Engine::tuner) {
+            let (hz, clarity) = pitch.map_or((None, 0.0), |p| (Some(p.hz), p.clarity));
+            let ev = json!({"event": "tuner", "hz": hz, "clarity": clarity, "level": level});
+            self.broadcast(&ev.to_string());
         }
         if self.last_push.elapsed() >= Duration::from_millis(50) {
             self.last_push = Instant::now();
@@ -665,7 +676,8 @@ impl State {
                 if self.audio.as_ref().is_none_or(|x| x.info.in_channels == 0) {
                     bail!("open an audio device with an input first");
                 }
-                self.eng()?.record()?;
+                let count_in = opt(a, "count_in", u32_)?.unwrap_or(0);
+                self.eng()?.record(count_in)?;
                 Value::Null
             }
             "transport.loop" => {
@@ -681,6 +693,39 @@ impl State {
             "transport.metronome" => {
                 let on = bool_(a, "on")?;
                 self.eng()?.set_metronome(on);
+                Value::Null
+            }
+
+            "tuner.set" => {
+                self.tuner = opt(a, "input", u32_)?.map(|c| c as u16);
+                let t = self.tuner;
+                self.eng()?.set_tuner(t);
+                Value::Null
+            }
+
+            "preset.list" => Presets::new(&self.cfg_dir).list(),
+            "preset.save" => {
+                let presets = Presets::new(&self.cfg_dir);
+                let track = u32_(a, "track_id")?;
+                let e = self.eng()?;
+                let fx = &e
+                    .project()
+                    .track(track)
+                    .ok_or_else(|| anyhow!("no track {track}"))?
+                    .fx;
+                let media = crate::project::media_dir(&e.dir);
+                json!({"id": presets.save(&str_(a, "name")?, fx, &media)?})
+            }
+            "preset.apply" => {
+                let presets = Presets::new(&self.cfg_dir);
+                let track = u32_(a, "track_id")?;
+                let e = self.eng()?;
+                let fx = presets.load(&str_(a, "id")?, |f| Ok(e.add_media(f)?.0))?;
+                e.edit(|p| crate::edit::replace_fx(p, track, fx))?;
+                Value::Null
+            }
+            "preset.delete" => {
+                Presets::new(&self.cfg_dir).delete(&str_(a, "id")?)?;
                 Value::Null
             }
 
@@ -998,6 +1043,11 @@ pub fn serve_on(
                 Inbound::Text { id, text } => st.on_text(id, &text),
                 Inbound::Closed { id } => {
                     st.clients.remove(&id);
+                    if st.clients.is_empty() && st.tuner.take().is_some() {
+                        if let Some(e) = st.engine.as_mut() {
+                            e.set_tuner(None);
+                        }
+                    }
                 }
             }
             if Instant::now() >= deadline {

@@ -22,6 +22,24 @@ export interface Clip {
   reverse: boolean;
   fade_in: number;
   fade_out: number;
+  /** What people read on it (older projects have none). */
+  name?: string;
+  /** Every pass of a loop recording; number `take` plays. */
+  takes?: { media: string; offset: number }[];
+  take?: number;
+  /** Set while it plays at another speed or pitch (`media` is then made from `source`). */
+  stretch?: { source: string; speed: number; semitones: number };
+}
+
+/** An automation point: volume in dB on top of the fader, pan −1…1 on top of the knob. */
+export interface Point {
+  at: number;
+  value: number;
+}
+
+export interface Automation {
+  volume: Point[];
+  pan: Point[];
 }
 
 export interface DrumLane {
@@ -51,6 +69,14 @@ export interface Track {
   input: number | null;
   clips: Clip[];
   drums: DrumClip[];
+  fx: Fx[];
+  automation?: Automation;
+}
+
+/** A saved tone: an effect chain with a name. */
+export interface Preset {
+  id: string;
+  name: string;
   fx: Fx[];
 }
 
@@ -94,6 +120,8 @@ export interface Status {
   position: number;
   playing: boolean;
   recording: boolean;
+  /** Beats of click left before recording starts. */
+  count_in?: number;
   can_undo: boolean;
   can_redo: boolean;
   input_xruns: number;
@@ -165,6 +193,7 @@ export type EngineEvent =
   | ({ event: "status" } & Status)
   | ({ event: "meters" } & Meters)
   | { event: "notice"; level: "info" | "warn" | "error"; text: string }
+  | { event: "tuner"; hz: number | null; clarity: number; level: number }
   | { event: "drive_status"; status: DriveStatus }
   | DriveEvent;
 
@@ -215,6 +244,11 @@ export function framesPerBar(p: Pick<Project, "sample_rate" | "tempo_bpm" | "tim
 
 export function framesPerBeat(p: Pick<Project, "sample_rate" | "tempo_bpm" | "time_signature">): number {
   return framesPerBar(p) / p.time_signature[0];
+}
+
+/** What to call a clip on screen. */
+export function clipName(c: Clip, track?: Pick<Track, "name">): string {
+  return c.name || track?.name || c.media.replace(/\.wav$/, "");
 }
 
 export function drumLength(p: Project, d: DrumClip): number {

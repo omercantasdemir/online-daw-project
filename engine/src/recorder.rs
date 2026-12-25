@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// What the next take records. Sent before `Command::Record(true)`.
+/// What the next take records. Sent before `Command::Record`.
 #[derive(Debug, Clone)]
 pub struct TakePlan {
     pub media_dir: PathBuf,
@@ -28,6 +28,8 @@ pub struct TakeDone {
     /// Timeline frame of the take's first frame (offset applied).
     pub start: u64,
     pub length: u64,
+    /// Went round this loop: the file holds every pass, one after the other.
+    pub looped: Option<(u64, u64)>,
 }
 
 pub struct Recorder {
@@ -49,6 +51,7 @@ struct Take {
     plan: TakePlan,
     channels: usize,
     position: u64,
+    looped: Option<(u64, u64)>,
     writers: Vec<Writer>,
     /// Interleaved samples carried over when a read ends mid-frame.
     partial: Vec<f32>,
@@ -87,6 +90,7 @@ impl Take {
             plan,
             channels,
             position,
+            looped: None,
             writers,
             partial: Vec::new(),
         })
@@ -108,6 +112,7 @@ impl Take {
     fn finish(self) -> Vec<Result<TakeDone, String>> {
         let start = (self.position as i64 + self.plan.offset_frames).max(0) as u64;
         let media_dir = self.plan.media_dir;
+        let looped = self.looped;
         self.writers
             .into_iter()
             .map(|w| {
@@ -129,6 +134,7 @@ impl Take {
                         media: name,
                         start,
                         length: w.frames,
+                        looped,
                     })
                 })();
                 r.map_err(|e| e.to_string())
@@ -179,7 +185,10 @@ impl Recorder {
                             acted = true;
                             match ev {
                                 RecEvent::Start {
-                                    position, channels, ..
+                                    position,
+                                    channels,
+                                    looped,
+                                    ..
                                 } => {
                                     if let Some(t) = take.take() {
                                         for r in t.finish() {
@@ -192,7 +201,7 @@ impl Recorder {
                                         offset_frames: 0,
                                     });
                                     match Take::open(p, channels as usize, position, sample_rate) {
-                                        Ok(t) => take = Some(t),
+                                        Ok(t) => take = Some(Take { looped, ..t }),
                                         Err(e) => {
                                             let _ =
                                                 done_tx.send(Err(format!("starting take: {e}")));
@@ -280,7 +289,12 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(20));
         c.commands.push(Command::Locate(1000)).ok();
-        c.commands.push(Command::Record(true)).ok();
+        c.commands
+            .push(Command::Record {
+                count_in: 0,
+                looped: None,
+            })
+            .ok();
         // 300 frames of two channels: ch0 = 0.25, ch1 = frame index / 1000.
         let input: Vec<f32> = (0..300).flat_map(|f| [0.25, f as f32 / 1000.0]).collect();
         let mut out = vec![0.0; 200];

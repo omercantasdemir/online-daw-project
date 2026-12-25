@@ -2,7 +2,7 @@
 
 use crate::media::{AudioBuffer, MediaPool};
 use crate::project::{DrumClip, Project};
-use crate::session::{db_to_gain, pan_mono, pan_stereo};
+use crate::session::db_to_gain;
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -219,16 +219,13 @@ impl SessionDrums {
         self.start + self.length + self.longest
     }
 
+    pub fn is_stereo(&self) -> bool {
+        self.hits.iter().any(|h| h.sample.channel_count() >= 2)
+    }
+
     /// Adds the hits sounding in timeline frames `[pos, pos + out_l.len())`. Tails ring past the
     /// clip's end.
-    pub fn render(
-        &self,
-        pos: u64,
-        pan: f32,
-        track_gain: f32,
-        out_l: &mut [f32],
-        out_r: &mut [f32],
-    ) {
+    pub fn render(&self, pos: u64, out_l: &mut [f32], out_r: &mut [f32]) {
         let n = out_l.len() as u64;
         if pos + n <= self.start || pos >= self.end() {
             return;
@@ -248,19 +245,18 @@ impl SessionDrums {
                 continue;
             }
             let stereo = h.sample.channel_count() >= 2;
-            let (gl, gr) = if stereo {
-                pan_stereo(pan)
+            let g = if stereo {
+                h.gain
             } else {
-                pan_mono(pan)
+                h.gain * std::f32::consts::FRAC_1_SQRT_2
             };
-            let g = h.gain * track_gain;
             let sl = &h.sample.channels[0];
             let sr = if stereo { &h.sample.channels[1] } else { sl };
             for t in from..to {
                 let i = (t - hs) as usize;
                 let o = (t - pos) as usize;
-                out_l[o] += sl[i] * g * gl;
-                out_r[o] += sr[i] * g * gr;
+                out_l[o] += sl[i] * g;
+                out_r[o] += sr[i] * g;
             }
         }
     }
@@ -322,7 +318,7 @@ mod tests {
         );
         // Render around the second hit: silence before, sound from exactly its frame.
         let (mut l, mut r) = (vec![0.0; 100], vec![0.0; 100]);
-        s.render(1000 + 24_000 - 50, -1.0, 1.0, &mut l, &mut r);
+        s.render(1000 + 24_000 - 50, &mut l, &mut r);
         let tail_of_first = l[0];
         assert!(tail_of_first.abs() < 0.05, "first kick has died down");
         let kick = &kit.get("kick").unwrap().channels[0];
@@ -331,7 +327,7 @@ mod tests {
             24_000,
             "first kick is over when the second starts"
         );
-        assert!((l[50] - kick[0]).abs() < 1e-6);
-        assert!((l[60] - kick[10]).abs() < 1e-6);
+        assert!((l[50] - kick[0] * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!((l[60] - kick[10] * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
     }
 }

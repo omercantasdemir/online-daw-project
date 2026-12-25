@@ -42,9 +42,13 @@ can come back.
 
 **v1**
 - Neural Amp Modeler (NAM) loader, noise gate, tone presets
-- Pitch/speed, stutter, delay, pan automation
+- Pitch / speed, delay, volume and pan automation
+- Count-in, loop recording with takes, tuner
 - Google Drive sync with version history
 - MP3 export
+
+**Later**
+- Stutter
 
 ## Repository layout
 
@@ -57,8 +61,9 @@ docs/     Architecture and protocol notes
 
 ## Status
 
-The engine works: device list, live monitoring, recording, playback with mixer and loop, metronome, clip edits
-with undo, insert effects (EQ, gate, delay, reverb, cab IR, NAM amp models), drum grid, latency calibration,
+All of v0 and v1 is built. The engine: device list, live monitoring, recording with a count-in and round a loop
+(every pass is kept as a take), tuner, playback with mixer and loop, metronome, clip edits with undo, speed and
+pitch per clip, volume and pan automation, saved tones, insert effects (EQ, gate, delay, reverb, cab IR, NAM amp models), drum grid, latency calibration,
 import with resampling, bounce to WAV or MP3, Google Drive sync, and the WebSocket API the web UI uses
 (`daw-engine serve`). See
 [engine/README.md](engine/README.md) and [docs/protocol.md](docs/protocol.md).

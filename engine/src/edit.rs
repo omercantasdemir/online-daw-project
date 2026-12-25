@@ -1,6 +1,6 @@
 //! Clip edits as plain functions on a [`Project`]. None of them touch media files.
 
-use crate::project::{Clip, DrumClip, DrumLane, Fx, Project};
+use crate::project::{Clip, DrumClip, DrumLane, Fx, Point, Project, Stretch, Take};
 use anyhow::{Result, anyhow, bail};
 
 fn clip_mut(p: &mut Project, clip_id: u32) -> Result<&mut Clip> {
@@ -149,6 +149,185 @@ pub fn delete_track(p: &mut Project, track_id: u32) -> Result<()> {
     Ok(())
 }
 
+/// Puts a track at another place in the list (0 = top).
+pub fn move_track(p: &mut Project, track_id: u32, index: usize) -> Result<()> {
+    let i = p
+        .track_index(track_id)
+        .ok_or_else(|| anyhow!("no track {track_id}"))?;
+    let t = p.tracks.remove(i);
+    p.tracks.insert(index.min(p.tracks.len()), t);
+    Ok(())
+}
+
+/// Replaces a track's automation line(s); `None` leaves one as it is.
+pub fn set_automation(
+    p: &mut Project,
+    track_id: u32,
+    volume: Option<Vec<Point>>,
+    pan: Option<Vec<Point>>,
+) -> Result<()> {
+    let t = p
+        .track_mut(track_id)
+        .ok_or_else(|| anyhow!("no track {track_id}"))?;
+    if let Some(v) = volume {
+        t.automation.volume = v;
+    }
+    if let Some(v) = pan {
+        t.automation.pan = v;
+    }
+    Ok(())
+}
+
+/// "Guitar 3" for the third recording on "Guitar": one above the highest number used there.
+fn recording_name(track: &str, clips: &[Clip]) -> String {
+    let last = clips
+        .iter()
+        .filter_map(|c| c.name.strip_prefix(track)?.trim().parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    format!("{track} {}", last + 1)
+}
+
+/// What a finished recording left behind.
+pub struct Recording {
+    pub track_id: u32,
+    pub media: String,
+    /// Timeline frame of the first recorded frame (latency already taken off, except in a loop).
+    pub start: u64,
+    pub length: u64,
+    /// Went round this loop, with this many frames of latency at the front of the file.
+    pub looped: Option<(u64, u64)>,
+    pub lag: u64,
+}
+
+/// Puts a recording on its track. A loop recording becomes one clip over the loop holding every
+/// pass (the last whole one plays); clips already there from the same loop get the new passes too.
+pub fn add_recording(p: &mut Project, r: &Recording) -> Result<()> {
+    let beat = p.frames_per_beat() as u64;
+    let id = p.next_id;
+    let t = p
+        .track_mut(r.track_id)
+        .ok_or_else(|| anyhow!("track {} is gone", r.track_id))?;
+    let mut clip = Clip {
+        id,
+        name: recording_name(&t.name, &t.clips),
+        media: r.media.clone(),
+        start: r.start,
+        length: r.length,
+        ..Default::default()
+    };
+    if let Some((a, b)) = r.looped {
+        let len = b - a;
+        // Where each pass starts in the file and how much of it there is.
+        let mut passes: Vec<(u64, u64)> = (0..)
+            .map(|i| i * len + r.lag)
+            .take_while(|&at| at < r.length)
+            .map(|at| (at, (r.length - at).min(len)))
+            .collect();
+        // Stopping just after the loop came round isn't another pass.
+        if passes.len() > 1 && passes.last().is_some_and(|p| p.1 < beat.min(len / 4)) {
+            passes.pop();
+        }
+        if passes.is_empty() {
+            passes.push((0, r.length)); // shorter than the latency
+        }
+        let new: Vec<Take> = passes
+            .iter()
+            .map(|&(offset, _)| Take {
+                media: r.media.clone(),
+                offset,
+            })
+            .collect();
+        let pick = passes.iter().rposition(|p| p.1 == len).unwrap_or(0);
+        clip.start = a;
+        clip.length = passes[pick].1;
+        clip.offset = passes[pick].0;
+
+        let mut joined = false;
+        for c in &mut t.clips {
+            if c.stretch.is_some() || c.reverse || c.start < a || c.end() > b {
+                continue;
+            }
+            if c.takes.is_empty() {
+                if c.start != a || c.end() != b {
+                    continue;
+                }
+                c.takes.push(Take {
+                    media: c.media.clone(),
+                    offset: c.offset,
+                });
+                c.take = 0;
+            } else if c.start as i64 - c.offset as i64 + c.takes[c.take].offset as i64 != a as i64 {
+                continue; // passes of another loop
+            }
+            let into = c.start - a;
+            c.take = c.takes.len() + pick;
+            c.takes.extend(new.iter().cloned());
+            c.media = r.media.clone();
+            c.offset = new[pick].offset + into;
+            joined = true;
+        }
+        if joined {
+            return Ok(());
+        }
+        if new.len() > 1 {
+            clip.takes = new;
+            clip.take = pick;
+        }
+    }
+    t.clips.push(clip);
+    p.next_id += 1;
+    Ok(())
+}
+
+/// Plays another pass of a loop recording. `media` is that pass's file as the clip plays it (made
+/// anew when the clip is stretched).
+pub fn choose_take(p: &mut Project, clip_id: u32, take: usize, media: String) -> Result<()> {
+    let c = clip_mut(p, clip_id)?;
+    let to = c
+        .takes
+        .get(take)
+        .ok_or_else(|| anyhow!("no take {take} in clip {clip_id}"))?;
+    let by = (to.offset as i64 - c.takes[c.take].offset as i64) as f64 / c.speed();
+    c.offset = (c.offset as i64 + by.round() as i64).max(0) as u64;
+    if let Some(s) = &mut c.stretch {
+        s.source = to.media.clone();
+    }
+    c.media = media;
+    c.take = take;
+    Ok(())
+}
+
+/// Gives a clip another speed and pitch. `media` is `source` made that way, `frames` long.
+pub fn set_stretch(
+    p: &mut Project,
+    clip_id: u32,
+    stretch: Stretch,
+    media: String,
+    frames: u64,
+) -> Result<()> {
+    let c = clip_mut(p, clip_id)?;
+    let k = c.speed() / stretch.speed;
+    let scale = |v: u64| (v as f64 * k).round() as u64;
+    c.offset = scale(c.offset).min(frames.saturating_sub(1));
+    c.length = scale(c.length).clamp(1, (frames - c.offset).max(1));
+    c.fade_in = scale(c.fade_in);
+    c.fade_out = scale(c.fade_out);
+    clamp_fades(c);
+    c.media = media;
+    c.stretch = if crate::stretch::is_plain(stretch.speed, stretch.semitones) {
+        None
+    } else {
+        Some(stretch)
+    };
+    Ok(())
+}
+
+pub fn set_clip_name(p: &mut Project, clip_id: u32, name: &str) -> Result<()> {
+    clip_mut(p, clip_id)?.name = name.trim().to_string();
+    Ok(())
+}
+
 // Drum clips
 
 /// Adds an empty pattern (kick / snare / hat lanes). Returns its id.
@@ -265,6 +444,15 @@ pub fn add_fx(p: &mut Project, track_id: u32, fx: Fx, index: Option<usize>) -> R
     Ok(i)
 }
 
+/// Swaps the whole effect chain (a saved tone).
+pub fn replace_fx(p: &mut Project, track_id: u32, fx: Vec<Fx>) -> Result<()> {
+    let t = p
+        .track_mut(track_id)
+        .ok_or_else(|| anyhow!("no track {track_id}"))?;
+    t.fx = fx;
+    Ok(())
+}
+
 pub fn remove_fx(p: &mut Project, track_id: u32, index: usize) -> Result<()> {
     let t = p
         .track_mut(track_id)
@@ -354,6 +542,7 @@ mod tests {
             reverse,
             fade_in: 50,
             fade_out: 50,
+            ..Default::default()
         });
         (p, id)
     }
@@ -504,5 +693,113 @@ mod tests {
         set_fades(&mut p, id, 400, 400).unwrap();
         let c = p.clip(id).unwrap();
         assert_eq!((c.fade_in, c.fade_out), (400, 100));
+    }
+
+    fn looped(track_id: u32, media: &str, length: u64) -> Recording {
+        Recording {
+            track_id,
+            media: media.into(),
+            start: 1000,
+            length,
+            looped: Some((96_000, 192_000)),
+            lag: 300,
+        }
+    }
+
+    #[test]
+    fn loop_passes_become_takes_of_one_clip() {
+        let mut p = Project::new("t", 48_000);
+        let t = p.add_track("Guitar", Some(0));
+        // Two whole passes, a half one, all shifted by the latency.
+        add_recording(&mut p, &looped(t, "a.wav", 96_000 * 2 + 50_300)).unwrap();
+        let c = p.tracks[0].clips[0].clone();
+        assert_eq!((c.start, c.length), (96_000, 96_000));
+        assert_eq!(c.name, "Guitar 1");
+        assert_eq!(
+            c.takes.iter().map(|t| t.offset).collect::<Vec<_>>(),
+            vec![300, 96_300, 192_300]
+        );
+        assert_eq!((c.take, c.offset), (1, 96_300), "the last whole pass plays");
+
+        // Each half can play another pass, still in time.
+        let r = split_clip(&mut p, c.id, 120_000).unwrap();
+        choose_take(&mut p, r, 0, "a.wav".into()).unwrap();
+        assert_eq!(p.clip(r).unwrap().offset, 300 + 24_000);
+        assert_eq!(p.clip(c.id).unwrap().offset, 96_300);
+        assert!(choose_take(&mut p, r, 9, "a.wav".into()).is_err());
+
+        // Recording the same loop again adds to what's there, in every piece.
+        add_recording(&mut p, &looped(t, "b.wav", 96_300)).unwrap();
+        assert_eq!(p.tracks[0].clips.len(), 2);
+        let right = p.clip(r).unwrap();
+        assert_eq!((right.takes.len(), right.take), (4, 3));
+        assert_eq!((right.media.as_str(), right.offset), ("b.wav", 24_300));
+        choose_take(&mut p, r, 0, "a.wav".into()).unwrap();
+        assert_eq!(p.clip(r).unwrap().offset, 24_300);
+        p.validate().unwrap();
+        assert_eq!(p.media_names(), vec!["a.wav", "b.wav"]);
+    }
+
+    #[test]
+    fn a_loop_stopped_early_is_a_plain_clip() {
+        let mut p = Project::new("t", 48_000);
+        let t = p.add_track("Guitar", Some(0));
+        // One pass and a few milliseconds of the next.
+        add_recording(&mut p, &looped(t, "a.wav", 96_000 + 1300)).unwrap();
+        let c = &p.tracks[0].clips[0];
+        assert!(c.takes.is_empty());
+        assert_eq!((c.start, c.offset, c.length), (96_000, 300, 96_000));
+        // Not even one pass.
+        add_recording(&mut p, &looped(t, "b.wav", 40_300)).unwrap();
+        let c = &p.tracks[0].clips[0];
+        assert_eq!(c.takes.len(), 2, "joined the clip over the same loop");
+        assert_eq!(c.length, 96_000);
+        // A plain recording is numbered after the others.
+        let r = Recording {
+            looped: None,
+            ..looped(t, "c.wav", 5000)
+        };
+        add_recording(&mut p, &r).unwrap();
+        let c = &p.tracks[0].clips[1];
+        assert_eq!((c.start, c.offset, c.name.as_str()), (1000, 0, "Guitar 2"));
+        p.validate().unwrap();
+    }
+
+    #[test]
+    fn stretch_follows_the_window_and_back() {
+        let (mut p, id) = project_with_clip(false);
+        let s = |speed| Stretch {
+            source: "m.wav".into(),
+            speed,
+            semitones: 0.0,
+        };
+        set_stretch(&mut p, id, s(0.5), "slow.wav".into(), 2000).unwrap();
+        let c = p.clip(id).unwrap();
+        assert_eq!((c.offset, c.length, c.fade_in), (200, 1000, 100));
+        assert_eq!(p.media_names(), vec!["m.wav", "slow.wav"]);
+        set_stretch(&mut p, id, s(1.0), "m.wav".into(), 1000).unwrap();
+        let c = p.clip(id).unwrap();
+        assert_eq!((c.offset, c.length, c.stretch.is_none()), (100, 500, true));
+        p.validate().unwrap();
+    }
+
+    #[test]
+    fn tracks_move_and_lines_are_checked() {
+        let mut p = Project::new("t", 48_000);
+        let ids: Vec<u32> = ["a", "b", "c"]
+            .iter()
+            .map(|n| p.add_track(n, None))
+            .collect();
+        move_track(&mut p, ids[0], 9).unwrap();
+        move_track(&mut p, ids[2], 0).unwrap();
+        let names: Vec<_> = p.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["c", "b", "a"]);
+        let pt = |at, value| Point { at, value };
+        set_automation(&mut p, ids[1], Some(vec![pt(5, -3.0), pt(9, 0.0)]), None).unwrap();
+        p.validate().unwrap();
+        set_automation(&mut p, ids[1], None, Some(vec![pt(5, 0.5), pt(5, 0.0)])).unwrap();
+        assert!(p.validate().is_err());
+        set_automation(&mut p, ids[1], None, Some(vec![pt(5, 1.5)])).unwrap();
+        assert!(p.validate().is_err());
     }
 }

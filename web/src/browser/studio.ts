@@ -15,6 +15,8 @@ export interface StudioLike {
   render(out: Float32Array): void;
   status(): string;
   meters(): string;
+  /** `{hz, clarity}` or `null`: the note in the newest part of the samples. */
+  pitch(samples: Float32Array, sampleRate: number): string;
   bounce_wav(tailSeconds: number): Uint8Array;
   free(): void;
 }

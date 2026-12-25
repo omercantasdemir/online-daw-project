@@ -123,6 +123,7 @@ pub fn measure(project_dir: &Path, io: &IoConfig, input: u16) -> Result<Lag> {
             reverse: false,
             fade_in: 0,
             fade_out: 0,
+            ..Default::default()
         });
         let back = p.add_track("Return", Some(input));
         p.track_mut(back).unwrap().armed = true;
@@ -140,7 +141,7 @@ pub fn measure(project_dir: &Path, io: &IoConfig, input: u16) -> Result<Lag> {
             );
         }
         e.locate(0);
-        e.record()?;
+        e.record(0)?;
         let until =
             Instant::now() + Duration::from_secs_f64(sig.frames() as f64 / rate as f64 + 0.3);
         while Instant::now() < until {

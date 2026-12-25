@@ -55,7 +55,9 @@ pub fn roots() -> Vec<PathBuf> {
 /// `\\?\C:\…` on Windows).
 pub fn canonical(p: &Path) -> Result<PathBuf> {
     let c = std::fs::canonicalize(p).with_context(|| format!("{}", p.display()))?;
-    Ok(PathBuf::from(c.to_string_lossy().trim_start_matches(r"\\?\")))
+    Ok(PathBuf::from(
+        c.to_string_lossy().trim_start_matches(r"\\?\"),
+    ))
 }
 
 /// Lists `dir` (folders first, then files whose extension is in `exts`, all if empty).

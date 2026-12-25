@@ -374,6 +374,7 @@ fn main() -> Result<()> {
                 reverse: false,
                 fade_in: 0,
                 fade_out: 0,
+                ..Default::default()
             });
             p.save(&dir)?;
             println!(
@@ -457,6 +458,7 @@ fn main() -> Result<()> {
                 reverse: false,
                 fade_in: rate as u64 / 100,
                 fade_out: rate as u64 / 100,
+                ..Default::default()
             });
             p.save(&dir)?;
             let (mut e, r) = Engine::open(&dir, rate)?;
@@ -703,7 +705,7 @@ fn record(
         );
     }
     e.locate((at.max(0.0) * rate as f64) as u64);
-    e.record()?;
+    e.record(0)?;
     run(
         &mut e,
         &audio,

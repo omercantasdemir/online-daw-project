@@ -151,6 +151,7 @@ mod tests {
                 reverse,
                 fade_in: 0,
                 fade_out: 0,
+                ..Default::default()
             });
         }
         p.save(&dir).unwrap();

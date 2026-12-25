@@ -8,11 +8,13 @@ export type Cmd = [cmd: string, args: Record<string, unknown>];
 
 export type MenuAction =
   /** Commands sent one after the other. */
-  | { kind: "cmds"; cmds: Cmd[] }
+  | { kind: "cmds"; cmds: Cmd[]; then?: () => void }
   /** Copy a drum clip: `drums.add` gives the new id, then `drums.set` copies the pattern. */
   | { kind: "copy-drums"; add: Record<string, unknown>; set: Record<string, unknown> }
   /** Select the clip and show the Drums tab. */
-  | { kind: "edit-drums"; clipId: number };
+  | { kind: "edit-drums"; clipId: number }
+  /** Something the page does itself. */
+  | { kind: "call"; run: () => void };
 
 export interface MenuItem {
   id: string;
@@ -39,6 +41,7 @@ export interface MenuText {
   gainUp: string;
   delete: string;
   editPattern: string;
+  takes: string;
 }
 
 /** Fade lengths offered: none, 10 ms, 100 ms, one beat. */
@@ -78,7 +81,18 @@ export function audioClipMenu(p: Project, c: Clip, mouseFrame: number, snapStep:
       ...set(`${which}-${f.label}`, f.label === "none" ? t.fadeNone : f.label === "beat" ? t.fadeBeat : f.label, { [which]: f.frames }),
       checked: c[which] === f.frames,
     }));
+  const takes = c.takes ?? [];
   return [
+    ...(takes.length > 1
+      ? ([
+          {
+            kind: "choices",
+            label: t.takes,
+            items: takes.map((_, i) => ({ id: `take-${i}`, label: String(i + 1), action: { kind: "cmds", cmds: [["clip.take", { clip_id: c.id, take: i }]] }, checked: (c.take ?? 0) === i })),
+          },
+          { kind: "sep" },
+        ] satisfies MenuRow[])
+      : []),
     { kind: "item", item: { id: "split", label: t.splitHere, action: { kind: "cmds", cmds: [["clip.split", { clip_id: c.id, at }]] }, disabled: !canSplit } },
     { kind: "item", item: { id: "duplicate", label: t.duplicate, action: { kind: "cmds", cmds: [["clip.duplicate", { clip_id: c.id, start: c.start + c.length }]] } } },
     { kind: "item", item: set("reverse", t.reverse, { reverse: !c.reverse }, { checked: c.reverse }) },
@@ -93,6 +107,32 @@ export function audioClipMenu(p: Project, c: Clip, mouseFrame: number, snapStep:
     },
     { kind: "sep" },
     { kind: "item", item: { id: "delete", label: t.delete, action: { kind: "cmds", cmds: [["clip.delete", { clip_id: c.id }]] }, danger: true } },
+  ];
+}
+
+export interface TrackMenuText {
+  rename: string;
+  moveUp: string;
+  moveDown: string;
+  deleteTrack: string;
+  clearLine: { volume: string; pan: string };
+}
+
+/** The track header's ⋯ menu. */
+export function trackMenu(p: Project, index: number, t: TrackMenuText, rename: () => void, deleted: (name: string) => void): MenuRow[] {
+  const track = p.tracks[index];
+  const item = (id: string, label: string, cmd: Cmd, extra: Partial<MenuItem> = {}): MenuRow => ({ kind: "item", item: { id, label, action: { kind: "cmds", cmds: [cmd] }, ...extra } });
+  const lines = (["volume", "pan"] as const).filter((k) => (track.automation?.[k].length ?? 0) > 0);
+  return [
+    { kind: "item", item: { id: "rename", label: t.rename, action: { kind: "call", run: rename } } },
+    item("up", t.moveUp, ["track.move", { track_id: track.id, index: index - 1 }], { disabled: index === 0 }),
+    item("down", t.moveDown, ["track.move", { track_id: track.id, index: index + 1 }], { disabled: index === p.tracks.length - 1 }),
+    ...lines.map((k) => item(`clear-${k}`, t.clearLine[k], ["track.automation", { track_id: track.id, [k]: [] }])),
+    { kind: "sep" },
+    {
+      kind: "item",
+      item: { id: "delete", label: t.deleteTrack, action: { kind: "cmds", cmds: [["track.delete", { track_id: track.id }]], then: () => deleted(track.name) }, danger: true },
+    },
   ];
 }
 

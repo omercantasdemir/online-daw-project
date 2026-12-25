@@ -210,6 +210,16 @@ impl Host for Studio {
     fn media_frames(&self, name: &str) -> Option<u64> {
         self.pool.get(name).map(|b| b.frames() as u64)
     }
+    fn stretch_media(&mut self, source: &str, speed: f64, semitones: f64) -> Result<(String, u64)> {
+        let buf = self
+            .pool
+            .get(source)
+            .ok_or_else(|| anyhow!("no media {source} in this project"))?;
+        let (name, _, out) = daw_engine::media::stretched(buf, speed, semitones)?;
+        let frames = out.frames() as u64;
+        self.pool.insert(&name, out);
+        Ok((name, frames))
+    }
     fn set_track_volume(&mut self, id: u32, db: f32) -> Result<()> {
         let i = self.track_idx(id)?;
         let db = db.clamp(-96.0, 12.0);
@@ -390,6 +400,7 @@ impl Studio {
             let id = p.alloc_id();
             p.track_mut(t).unwrap().clips.push(Clip {
                 id,
+                name: stem.clone(),
                 media: m.clone(),
                 start,
                 offset: 0,
@@ -398,6 +409,7 @@ impl Studio {
                 reverse: false,
                 fade_in: 0,
                 fade_out: 0,
+                ..Default::default()
             });
             (t_out, c_out) = (t, id);
             Ok(())
@@ -499,6 +511,14 @@ impl Studio {
             })
             .to_string(),
             None => json!({"master": [0.0, 0.0], "tracks": []}).to_string(),
+        }
+    }
+
+    /// The note in the newest part of a microphone recording: `{hz, clarity}` or `null`.
+    pub fn pitch(&self, samples: &[f32], sample_rate: u32) -> String {
+        match daw_engine::pitch::detect(samples, sample_rate) {
+            Some(p) => json!({"hz": p.hz, "clarity": p.clarity}).to_string(),
+            None => "null".into(),
         }
     }
 

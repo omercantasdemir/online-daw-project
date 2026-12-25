@@ -29,6 +29,9 @@ pub mod fs;
 pub mod fx;
 pub mod media;
 pub mod nam;
+pub mod pitch;
+#[cfg(feature = "native")]
+pub mod presets;
 pub mod project;
 #[cfg(feature = "native")]
 pub mod recorder;
@@ -37,6 +40,7 @@ pub mod renderer;
 #[cfg(feature = "native")]
 pub mod server;
 pub mod session;
+pub mod stretch;
 #[cfg(feature = "native")]
 pub mod transfer;
 #[cfg(feature = "native")]

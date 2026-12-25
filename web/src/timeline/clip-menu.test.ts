@@ -27,6 +27,7 @@ const EN_TEXT: MenuText = {
   gainUp: S.gainUp,
   delete: S.delete,
   editPattern: S.editPattern,
+  takes: S.takes,
 };
 
 function makeProject(overrides: Partial<Project> = {}): Project {
@@ -92,7 +93,7 @@ async function execAction(engine: MockEngine, action: MenuAction): Promise<numbe
     await engine.request("drums.set", { clip_id: added.clip_id, ...action.set });
     return added.clip_id;
   }
-  return action.clipId;
+  return action.kind === "edit-drums" ? action.clipId : undefined;
 }
 
 describe("fadePresets", () => {

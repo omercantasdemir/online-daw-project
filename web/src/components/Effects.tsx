@@ -1,13 +1,100 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { DEFAULT_EFFECTS, EFFECT_PARAMS, type EffectType, type Fx } from "@/engine/protocol";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { DEFAULT_EFFECTS, EFFECT_PARAMS, type EffectType, type Fx, type Preset } from "@/engine/protocol";
 import { useDaw } from "@/store";
 import { S } from "@/strings";
 import { cx } from "./cx";
 import { PathField } from "./FilePicker";
 import s from "./ui.module.css";
 
+/** Chains to start from; they need no files. */
+export const BUILT_IN_TONES: Record<string, Fx[]> = {
+  clean: [
+    { type: "gate", threshold_db: -60, release_ms: 120, bypass: false },
+    { type: "eq", low_db: -2, mid_db: -1.5, mid_hz: 500, high_db: 2.5, bypass: false },
+    { type: "reverb", size: 0.4, damping: 0.5, mix: 0.14, bypass: false },
+  ],
+  ambient: [
+    { type: "gate", threshold_db: -60, release_ms: 300, bypass: false },
+    { type: "eq", low_db: -4, mid_db: 0, mid_hz: 900, high_db: 1.5, bypass: false },
+    { type: "delay", ms: 420, feedback: 0.45, mix: 0.3, bypass: false },
+    { type: "reverb", size: 0.9, damping: 0.35, mix: 0.4, bypass: false },
+  ],
+  vocal: [
+    { type: "gate", threshold_db: -52, release_ms: 200, bypass: false },
+    { type: "eq", low_db: -6, mid_db: -1.5, mid_hz: 350, high_db: 3, bypass: false },
+    { type: "delay", ms: 110, feedback: 0.1, mix: 0.1, bypass: false },
+    { type: "reverb", size: 0.5, damping: 0.5, mix: 0.16, bypass: false },
+  ],
+};
+
+/** Saved tones: pick one for this track, or save its chain. */
+function Tones({ trackId, hasFx }: { trackId: number; hasFx: boolean }) {
+  const { run, notify } = useDaw.getState();
+  const conn = useDaw((st) => st.conn);
+  const [list, setList] = useState<Preset[]>([]);
+  const [name, setName] = useState("");
+  const load = useCallback(async () => setList((await run<Preset[]>("preset.list")) ?? []), [run]);
+  useEffect(() => {
+    if (conn) void load();
+  }, [conn, load]);
+  const save = async () => {
+    if (!name.trim() || !(await run("preset.save", { track_id: trackId, name: name.trim() }))) return;
+    notify("info", S.toneSaved(name.trim()));
+    setName("");
+    await load();
+  };
+  return (
+    <>
+      <span className={s.title}>{S.tones}</span>
+      <select
+        className={s.select}
+        value=""
+        aria-label={S.tones}
+        onChange={(e) => {
+          const [kind, id] = e.target.value.split(":");
+          if (kind === "own") void run("preset.apply", { track_id: trackId, id });
+          else if (kind === "start") void run("fx.replace", { track_id: trackId, effects: BUILT_IN_TONES[id] });
+          else if (kind === "del") void run("preset.delete", { id }).then(load);
+        }}
+      >
+        <option value="">{S.chooseTone}</option>
+        {list.length > 0 && (
+          <optgroup label={S.yourTones}>
+            {list.map((p) => (
+              <option key={p.id} value={`own:${p.id}`}>
+                {p.name}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        <optgroup label={S.builtInTones}>
+          {Object.keys(BUILT_IN_TONES).map((k) => (
+            <option key={k} value={`start:${k}`}>
+              {S.toneNames[k]}
+            </option>
+          ))}
+        </optgroup>
+        {list.length > 0 && (
+          <optgroup label={S.deleteTone}>
+            {list.map((p) => (
+              <option key={p.id} value={`del:${p.id}`}>
+                ✕ {p.name}
+              </option>
+            ))}
+          </optgroup>
+        )}
+      </select>
+      <div className={s.row}>
+        <input className={s.input} value={name} maxLength={80} placeholder={S.toneName} disabled={!hasFx} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void save()} />
+        <button className={s.btn} disabled={!hasFx || !name.trim()} title={S.saveTone} onClick={() => void save()}>
+          {S.driveClientSave}
+        </button>
+      </div>
+    </>
+  );
+}
 
 function FxCard({ trackId, index, fx, count }: { trackId: number; index: number; fx: Fx; count: number }) {
   const run = useDaw((st) => st.run);
@@ -107,6 +194,7 @@ export function Effects() {
             </option>
           ))}
         </select>
+        <Tones trackId={t.id} hasFx={t.fx.length > 0} />
         {fileFx !== null && conn?.addMediaFile && (
           <div className={s.row}>
             <input

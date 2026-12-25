@@ -208,6 +208,50 @@ describe.skipIf(!built)("BrowserEngine with the real audio core", () => {
     await expect(t.engine.request("transport.record")).rejects.toThrow(/engine/);
   });
 
+  it("changes speed, saves tones and hears a string, all on the real core", async () => {
+    let closed = 0;
+    const mic = async () => ({
+      sampleRate: 48_000,
+      read: (out: Float32Array) => out.forEach((_, i) => (out[i] = 0.3 * Math.sin((2 * Math.PI * 82.41 * i) / 48_000))),
+      close: () => void closed++,
+    });
+    const t = setup({ mic, settings: memStorage() });
+    await t.engine.start();
+    await t.engine.onAudioFiles([wavFile("riff.wav", 0.5)], null, 0);
+    const track = t.project().tracks[0].id;
+    const clip = () => t.project().tracks[0].clips[0];
+    const original = clip();
+    expect(original.name).toBe("riff");
+    await t.engine.request("clip.stretch", { clip_id: original.id, speed: 0.5, semitones: 2 });
+    expect(clip()).toMatchObject({ length: 96_000, stretch: { source: original.media, speed: 0.5, semitones: 2 } });
+    expect(await t.store.hasMedia(clip().media)).toBe(true);
+    await t.engine.request("track.automation", { track_id: track, volume: [{ at: 0, value: -96 }, { at: 1000, value: 0 }] });
+    await t.engine.flush();
+    // Everything it needs is stored: a fresh page plays it.
+    const again = setup({ store: t.store });
+    await again.engine.start(t.engine.projectId!);
+    expect(again.events.filter((e) => e.event === "notice")).toEqual([]);
+    expect(again.project()).toEqual(t.project());
+
+    await expect(t.engine.request("preset.save", { track_id: track, name: "Empty" })).rejects.toThrow();
+    const { media } = await t.engine.addMediaFile(wavFile("ir.wav", 0.1));
+    await t.engine.request("fx.add", { track_id: track, effect: { type: "cab", media, mix: 1 } });
+    const { id } = await t.engine.request<{ id: string }>("preset.save", { track_id: track, name: "AJFA" });
+    const old = t.engine.projectId!;
+    await t.engine.request("project.new", { name: "Other" });
+    await t.engine.request("project.delete", { path: old });
+    const other = await t.engine.request<{ track_id: number }>("track.add", { name: "Solo", input: null });
+    await t.engine.request("preset.apply", { track_id: other.track_id, id });
+    expect(t.project().tracks[0].fx).toMatchObject([{ type: "cab", media }]);
+    await t.engine.request("preset.delete", { id });
+    expect(await t.engine.request("preset.list")).toEqual([]);
+
+    await t.engine.request("tuner.set", { input: 0 });
+    await vi.waitFor(() => expect(t.last("tuner")?.hz).toBeCloseTo(82.41, 1));
+    await t.engine.request("tuner.set", { input: null });
+    expect(closed).toBe(1);
+  });
+
   it("goes to the engine in pieces and comes back; both kept when both changed", async () => {
     const t = setup();
     await t.engine.start();

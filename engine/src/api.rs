@@ -2,7 +2,7 @@
 //! arguments and answers wherever the project lives (see docs/protocol.md).
 
 use crate::edit;
-use crate::project::{DrumLane, Fx, Project};
+use crate::project::{DrumLane, Fx, Point, Project, Stretch};
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 
@@ -15,6 +15,8 @@ pub trait Host {
     fn redo(&mut self) -> Result<bool>;
     /// Frames in a media file, if it's loaded.
     fn media_frames(&self, name: &str) -> Option<u64>;
+    /// Makes `source` at another speed and pitch as a new media file → its name and frames.
+    fn stretch_media(&mut self, source: &str, speed: f64, semitones: f64) -> Result<(String, u64)>;
     // Live settings: apply at once, not undoable.
     fn set_track_volume(&mut self, id: u32, db: f32) -> Result<()>;
     fn set_track_pan(&mut self, id: u32, pan: f32) -> Result<()>;
@@ -81,6 +83,23 @@ fn run(h: &mut dyn Host, cmd: &str, a: &Value) -> Result<Option<Value>> {
         "track.delete" => {
             let id = u32_(a, "track_id")?;
             ed(h, |p| edit::delete_track(p, id))?;
+            Value::Null
+        }
+        "track.move" => {
+            let (id, index) = (u32_(a, "track_id")?, u64_(a, "index")? as usize);
+            ed(h, |p| edit::move_track(p, id, index))?;
+            Value::Null
+        }
+        "track.automation" => {
+            let id = u32_(a, "track_id")?;
+            let line = |k: &str| -> Result<Option<Vec<Point>>> {
+                Ok(match a.get(k) {
+                    Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone())?),
+                    _ => None,
+                })
+            };
+            let (volume, pan) = (line("volume")?, line("pan")?);
+            ed(h, |p| edit::set_automation(p, id, volume, pan))?;
             Value::Null
         }
         "track.set" => {
@@ -170,7 +189,11 @@ fn run(h: &mut dyn Host, cmd: &str, a: &Value) -> Result<Option<Value>> {
             let reverse = opt(a, "reverse", bool_)?;
             let fi = opt(a, "fade_in", u64_)?;
             let fo = opt(a, "fade_out", u64_)?;
+            let name = opt(a, "name", str_)?;
             ed(h, |p| {
+                if let Some(n) = name {
+                    edit::set_clip_name(p, id, &n)?;
+                }
                 if let Some(g) = gain {
                     edit::set_clip_gain(p, id, g)?;
                 }
@@ -185,6 +208,61 @@ fn run(h: &mut dyn Host, cmd: &str, a: &Value) -> Result<Option<Value>> {
                 Ok(())
             })?;
             Value::Null
+        }
+
+        "clip.take" => {
+            let (id, take) = (u32_(a, "clip_id")?, u64_(a, "take")? as usize);
+            let c = h
+                .project()
+                .clip(id)
+                .ok_or_else(|| anyhow!("no clip {id}"))?
+                .clone();
+            let to = c
+                .takes
+                .get(take)
+                .ok_or_else(|| anyhow!("no take {take} in clip {id}"))?;
+            let media = match &c.stretch {
+                None => to.media.clone(),
+                Some(s) if s.source == to.media => c.media.clone(),
+                Some(s) => h.stretch_media(&to.media, s.speed, s.semitones)?.0,
+            };
+            ed(h, |p| edit::choose_take(p, id, take, media))?;
+            Value::Null
+        }
+        "clip.stretch" => {
+            let id = u32_(a, "clip_id")?;
+            let c = h
+                .project()
+                .clip(id)
+                .ok_or_else(|| anyhow!("no clip {id}"))?
+                .clone();
+            let now = c
+                .stretch
+                .as_ref()
+                .map_or((1.0, 0.0), |s| (s.speed, s.semitones));
+            let number = |k: &str, v: f64| match a.get(k) {
+                Some(x) if !x.is_null() => {
+                    x.as_f64().ok_or_else(|| anyhow!("`{k}` must be a number"))
+                }
+                _ => Ok(v),
+            };
+            let (speed, semitones) = (number("speed", now.0)?, number("semitones", now.1)?);
+            crate::stretch::check(speed, semitones)?;
+            let source = c.stretch.map_or(c.media, |s| s.source);
+            let (media, frames) = if crate::stretch::is_plain(speed, semitones) {
+                let n = h.media_frames(&source).unwrap_or(u64::MAX);
+                (source.clone(), n)
+            } else {
+                h.stretch_media(&source, speed, semitones)?
+            };
+            let s = Stretch {
+                source,
+                speed,
+                semitones,
+            };
+            let m = media.clone();
+            ed(h, |p| edit::set_stretch(p, id, s, m, frames))?;
+            json!({"media": media})
         }
 
         "drums.kit" => json!(crate::drums::KIT),
@@ -238,6 +316,12 @@ fn run(h: &mut dyn Host, cmd: &str, a: &Value) -> Result<Option<Value>> {
         "fx.remove" => {
             let (t, index) = (u32_(a, "track_id")?, u64_(a, "index")? as usize);
             ed(h, |p| edit::remove_fx(p, t, index))?;
+            Value::Null
+        }
+        "fx.replace" => {
+            let t = u32_(a, "track_id")?;
+            let fx: Vec<Fx> = serde_json::from_value(arg(a, "effects")?.clone())?;
+            ed(h, |p| edit::replace_fx(p, t, fx))?;
             Value::Null
         }
         "fx.move" => {

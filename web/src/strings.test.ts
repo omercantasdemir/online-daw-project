@@ -58,6 +58,11 @@ describe("strings dictionary", () => {
       mediaLost: (d) => d.mediaLost(2),
       saveFailed: (d) => d.saveFailed("full"),
       drivePulledHere: (d) => d.drivePulledHere(4),
+      deleted: (d) => d.deleted("Guitar"),
+      countIn: (d) => d.countIn(1),
+      countInShort: (d) => d.countInShort(0),
+      takeOf: (d) => d.takeOf(1, 3),
+      toneSaved: (d) => d.toneSaved("AJFA"),
       drivePulled: (d) => d.drivePulled("/demo/Demo", 3),
     };
 

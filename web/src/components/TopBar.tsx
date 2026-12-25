@@ -5,6 +5,7 @@ import { SNAPS, type Snap, formatBars, formatClock, parseBars } from "@/lib/audi
 import { TIME_SIGNATURES, formatAudioStatus, nextLoopRange, parseTempoBpm } from "@/lib/topbar";
 import { useDaw } from "@/store";
 import { S } from "@/strings";
+import { LINE_MODES, type LineMode } from "@/timeline/lines";
 import { cx } from "./cx";
 import { LangSwitch } from "./LangSwitch";
 import s from "./ui.module.css";
@@ -29,13 +30,24 @@ function DisconnectIcon() {
   );
 }
 
+function ForkIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5 1.8v4.7a3 3 0 0 0 6 0V1.8" />
+      <path d="M8 9.5v4.7" />
+    </svg>
+  );
+}
+
 export function TopBar() {
   const project = useDaw((st) => st.project);
   const status = useDaw((st) => st.status);
   const conn = useDaw((st) => st.conn);
   const snap = useDaw((st) => st.snap);
   const view = useDaw((st) => st.view);
-  const { run, setSnap, setView, disconnect, setNeedEngine } = useDaw.getState();
+  const lineMode = useDaw((st) => st.lineMode);
+  const countIn = useDaw((st) => st.countIn);
+  const { run, setSnap, setView, disconnect, setCountIn, setTuner, setLineMode, record, playStop } = useDaw.getState();
   const [tempo, setTempo] = useState("");
   const [pos, setPos] = useState<string | null>(null);
 
@@ -69,7 +81,7 @@ export function TopBar() {
         </button>
         <button
           className={cx(s.btn, s.iconBtn, status.playing && !status.recording && s.on)}
-          onClick={() => run(status.playing ? "transport.stop" : "transport.play")}
+          onClick={playStop}
           disabled={!p}
           title={`${S.play} / ${S.stop} (${S.spaceKey})`}
           aria-label={status.playing ? S.stop : S.play}
@@ -77,10 +89,10 @@ export function TopBar() {
           {status.playing ? "■" : "▶"}
         </button>
         <button
-          className={cx(s.btn, s.iconBtn, status.recording && s.rec)}
-          onClick={() => (isBrowser ? setNeedEngine(true) : run(status.recording ? "transport.stop" : "transport.record"))}
+          className={cx(s.btn, s.iconBtn, (status.recording || Boolean(status.count_in)) && s.rec)}
+          onClick={record}
           disabled={!p}
-          title={`${S.record} (R)`}
+          title={`${S.record} (R) · ${S.loopRecordHelp}`}
           aria-label={S.record}
           aria-pressed={status.recording}
         >
@@ -98,6 +110,14 @@ export function TopBar() {
           aria-pressed={Boolean(p?.metronome)}
         >
           <MetronomeIcon />
+        </button>
+        {!isBrowser && (
+          <button className={cx(s.btn, s.countBtn)} onClick={() => setCountIn((countIn + 1) % 3)} disabled={!p} title={`${S.countIn(countIn)} · ${S.countInHelp}`} aria-label={S.countIn(countIn)}>
+            {S.countInShort(countIn)}
+          </button>
+        )}
+        <button className={cx(s.btn, s.iconBtn)} onClick={() => setTuner(true)} disabled={!p} title={S.tuner} aria-label={S.tuner}>
+          <ForkIcon />
         </button>
       </div>
       {p && (
@@ -153,7 +173,14 @@ export function TopBar() {
         </button>
       </div>
       <div className={s.topGroup}>
-        <span className={s.muted}>{S.snap}</span>
+        <select className={cx(s.select, lineMode !== "off" && s.lineOn)} value={lineMode} onChange={(e) => setLineMode(e.target.value as LineMode)} title={S.linesHelp} aria-label={S.lines}>
+          {LINE_MODES.map((m) => (
+            <option key={m} value={m}>
+              {S.lineModes[m]}
+            </option>
+          ))}
+        </select>
+        <span className={cx(s.muted, s.snapLabel)}>{S.snap}</span>
         <select className={s.select} value={snap} onChange={(e) => setSnap(e.target.value as Snap)} title={S.snap} aria-label={S.snap}>
           {SNAPS.map((x) => (
             <option key={x} value={x}>

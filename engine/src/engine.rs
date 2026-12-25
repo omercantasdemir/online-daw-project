@@ -3,7 +3,7 @@
 //! The engine is the source of truth: the web UI sends it commands and mirrors what it reports.
 //
 use crate::drums::Kit;
-use crate::edit::History;
+use crate::edit::{History, Recording};
 use crate::fx::FxParams;
 use crate::media::MediaPool;
 use crate::project::{Clip, Fx, Project, media_dir};
@@ -27,12 +27,21 @@ pub struct Engine {
     retired: Consumer<Box<Session>>,
     shared: Arc<Shared>,
     recorder: Recorder,
+    tuner: Tuner,
     dirty_since: Option<Instant>,
     kit: Kit,
     /// Bumped on every project change (the UI resends the project when it moves).
     rev: u64,
     /// Problems worth showing (failed takes, save errors), drained by `take_notices`.
     notices: Vec<String>,
+}
+
+/// The newest sound on the tuner's input.
+struct Tuner {
+    input: Consumer<f32>,
+    on: bool,
+    heard: Vec<f32>,
+    fresh: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -48,6 +57,8 @@ pub struct Status {
     pub position: u64,
     pub playing: bool,
     pub recording: bool,
+    /// Beats of click left before recording starts (0 = not counting).
+    pub count_in: u32,
     pub can_undo: bool,
     pub can_redo: bool,
     pub input_xruns: u64,
@@ -79,6 +90,7 @@ impl Engine {
             retired,
             rec_samples,
             rec_events,
+            tuner,
             shared,
         } = ends;
         let recorder = Recorder::spawn(rec_samples, rec_events, project.sample_rate);
@@ -91,6 +103,12 @@ impl Engine {
             retired,
             shared,
             recorder,
+            tuner: Tuner {
+                input: tuner,
+                on: false,
+                heard: Vec::new(),
+                fresh: 0,
+            },
             dirty_since: None,
             kit,
             rev: 1,
@@ -177,8 +195,9 @@ impl Engine {
         self.send(Command::Locate(frame));
     }
 
-    /// Records every armed track that has an input, from the current position.
-    pub fn record(&mut self) -> Result<()> {
+    /// Records every armed track that has an input: from the current position, or round the loop
+    /// when it's on and the position is in it. `count_in` = bars of click first (when stopped).
+    pub fn record(&mut self, count_in: u32) -> Result<()> {
         let tracks: Vec<(u32, usize)> = self
             .project
             .tracks
@@ -189,13 +208,50 @@ impl Engine {
         if tracks.is_empty() {
             bail!("arm a track with an input first");
         }
+        let looped = self
+            .project
+            .loop_range
+            .filter(|_| self.project.loop_enabled)
+            .map(|r| (r.start, r.end));
         self.recorder.plan(TakePlan {
             media_dir: media_dir(&self.dir),
             tracks,
             offset_frames: self.project.record_offset_frames,
         });
-        self.send(Command::Record(true));
+        self.send(Command::Record {
+            count_in: (self.project.frames_per_bar() * count_in.min(4) as f64).round() as u64,
+            looped,
+        });
         Ok(())
+    }
+
+    /// Turns the tuner on for an input channel, or off.
+    pub fn set_tuner(&mut self, input: Option<u16>) {
+        self.tuner.on = input.is_some();
+        self.tuner.heard.clear();
+        self.tuner.fresh = 0;
+        self.send(Command::Tuner(input.map(usize::from)));
+    }
+
+    /// What the tuner hears: (pitch, peak level). `None` when it's off or there's nothing new.
+    pub fn tuner(&mut self) -> Option<(Option<crate::pitch::Pitch>, f32)> {
+        let t = &mut self.tuner;
+        while let Ok(v) = t.input.pop() {
+            if t.on {
+                t.heard.push(v);
+                t.fresh += 1;
+            }
+        }
+        let rate = self.project.sample_rate;
+        if !t.on || t.fresh < rate as usize / 20 {
+            return None;
+        }
+        t.fresh = 0;
+        let keep = crate::pitch::wanted(rate);
+        let extra = t.heard.len().saturating_sub(keep);
+        t.heard.drain(..extra);
+        let level = t.heard.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        Some((crate::pitch::detect(&t.heard, rate), level))
     }
 
     // Mixer (not undoable: faders would flood the history)
@@ -311,6 +367,29 @@ impl Engine {
         self.pool.get(name).map(|b| b.frames() as u64)
     }
 
+    /// A loaded file at another speed and pitch, as a new file in `media/`.
+    pub fn stretch_media(
+        &mut self,
+        source: &str,
+        speed: f64,
+        semitones: f64,
+    ) -> Result<(String, u64)> {
+        let buf = self
+            .pool
+            .get(source)
+            .ok_or_else(|| anyhow!("no media {source} in this project"))?;
+        let (name, bytes, out) = crate::media::stretched(buf, speed, semitones)?;
+        let dst = media_dir(&self.dir).join(&name);
+        if !dst.exists() {
+            let tmp = dst.with_extension("tmp");
+            std::fs::write(&tmp, bytes)?;
+            std::fs::rename(&tmp, &dst)?;
+        }
+        let frames = out.frames() as u64;
+        self.pool.insert(&name, out);
+        Ok((name, frames))
+    }
+
     /// Frames, channels and rate of a loaded media file.
     pub fn media_info(&self, name: &str) -> Result<serde_json::Value> {
         let b = self
@@ -367,6 +446,7 @@ impl Engine {
             let id = p.alloc_id();
             p.track_mut(t).unwrap().clips.push(Clip {
                 id,
+                name: stem.clone(),
                 media,
                 start,
                 offset: 0,
@@ -375,6 +455,7 @@ impl Engine {
                 reverse: false,
                 fade_in: 0,
                 fade_out: 0,
+                ..Default::default()
             });
             Ok((t, id))
         })
@@ -413,21 +494,15 @@ impl Engine {
         }
         let r = self.edit(|p| {
             for t in &ok {
-                let id = p.alloc_id();
-                let track = p
-                    .track_mut(t.track_id)
-                    .ok_or_else(|| anyhow!("track {} is gone", t.track_id))?;
-                track.clips.push(Clip {
-                    id,
+                let r = Recording {
+                    track_id: t.track_id,
                     media: t.media.clone(),
                     start: t.start,
-                    offset: 0,
                     length: t.length,
-                    gain_db: 0.0,
-                    reverse: false,
-                    fade_in: 0,
-                    fade_out: 0,
-                });
+                    looped: t.looped,
+                    lag: (-p.record_offset_frames).max(0) as u64,
+                };
+                crate::edit::add_recording(p, &r)?;
             }
             Ok(())
         });
@@ -458,6 +533,9 @@ impl Engine {
             position: self.shared.position.load(Relaxed),
             playing: self.shared.playing.load(Relaxed),
             recording: self.shared.recording.load(Relaxed),
+            count_in: (self.shared.count_in.load(Relaxed) as f64
+                / (self.project.frames_per_bar() / self.project.time_signature[0].max(1) as f64))
+                .ceil() as u32,
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
             input_xruns: self.shared.input_xruns.load(Relaxed),
@@ -508,6 +586,9 @@ impl crate::api::Host for Engine {
     fn media_frames(&self, name: &str) -> Option<u64> {
         Engine::media_frames(self, name)
     }
+    fn stretch_media(&mut self, source: &str, speed: f64, semitones: f64) -> Result<(String, u64)> {
+        Engine::stretch_media(self, source, speed, semitones)
+    }
     fn set_track_volume(&mut self, id: u32, db: f32) -> Result<()> {
         Engine::set_track_volume(self, id, db)
     }
@@ -554,7 +635,7 @@ mod tests {
         let t = e.edit(|p| Ok(p.add_track("Guitar", Some(0)))).unwrap();
         e.set_track_armed(t, true).unwrap();
         e.locate(480);
-        e.record().unwrap();
+        e.record(0).unwrap();
         let input = vec![0.5f32; 256];
         let mut out = vec![0.0; 256];
         std::thread::sleep(Duration::from_millis(20));
@@ -572,6 +653,79 @@ mod tests {
         e.save_now();
         let again = Project::load(&dir).unwrap();
         assert_eq!(again.tracks[0].clips.len(), 1);
+        drop(e);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn loop_recording_takes_stretch_and_tuner() {
+        let dir = std::env::temp_dir().join(format!("daw-engine-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut e, mut r) = Engine::open(&dir, 48_000).unwrap();
+        let t = e.edit(|p| Ok(p.add_track("Guitar", Some(0)))).unwrap();
+        e.set_track_armed(t, true).unwrap();
+        e.set_loop(Some((48_000, 72_000)), true);
+        e.locate(50_000);
+        e.set_tuner(Some(0));
+        e.record(1).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        // A bar of click at 120 BPM is 96 000 frames; then two and a half passes.
+        let mut out = vec![0.0; 960];
+        let mut n = 0u32;
+        let mut heard = None;
+        for b in 0..(96_000 + 60_000) / 480 {
+            let input: Vec<f32> = (0..480)
+                .map(|_| {
+                    n += 1;
+                    (std::f32::consts::TAU * 110.0 * n as f32 / 48_000.0).sin() * 0.5
+                })
+                .collect();
+            r.process(&input, 1, &mut out, 2);
+            if b == 100 {
+                assert_eq!(e.status().count_in, 2);
+                assert!(!e.status().recording);
+            }
+            heard = e.tuner().or(heard);
+        }
+        assert!(e.status().recording);
+        let (pitch, level) = heard.unwrap();
+        assert!((pitch.unwrap().hz - 110.0).abs() < 0.2);
+        assert!((level - 0.5).abs() < 0.01);
+        e.stop();
+        r.process(&[], 1, &mut out, 2);
+        e.wait_for_takes(Duration::from_secs(5));
+        let c = e.project().tracks[0].clips[0].clone();
+        assert_eq!((c.start, c.length, c.takes.len()), (48_000, 24_000, 3));
+
+        let cmd = |e: &mut Engine, name: &str, a: serde_json::Value| {
+            crate::api::command(e, name, &a).unwrap()
+        };
+        use serde_json::json;
+        cmd(
+            &mut e,
+            "clip.stretch",
+            json!({"clip_id": c.id, "speed": 0.5}),
+        )
+        .unwrap();
+        let s = e.project().clip(c.id).unwrap().clone();
+        assert_eq!(s.length, 48_000);
+        assert!(media_dir(&dir).join(&s.media).exists());
+        cmd(&mut e, "clip.take", json!({"clip_id": c.id, "take": 0})).unwrap();
+        let s2 = e.project().clip(c.id).unwrap().clone();
+        assert_eq!((s2.offset, s2.media == s.media), (0, true));
+        assert!(cmd(&mut e, "clip.stretch", json!({"clip_id": c.id, "speed": 9})).is_err());
+        e.undo().unwrap();
+        e.undo().unwrap();
+        assert_eq!(e.project().clip(c.id).unwrap(), &c);
+        e.redo().unwrap();
+        assert_eq!(e.project().clip(c.id).unwrap(), &s);
+        cmd(
+            &mut e,
+            "clip.stretch",
+            json!({"clip_id": c.id, "speed": 1, "semitones": 0}),
+        )
+        .unwrap();
+        assert_eq!(e.project().clip(c.id).unwrap(), &c);
         drop(e);
         std::fs::remove_dir_all(&dir).unwrap();
     }

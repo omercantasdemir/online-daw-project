@@ -6,9 +6,9 @@
 use crate::drums::{Kit, SessionDrums};
 use crate::fx::FxChain;
 use crate::media::{AudioBuffer, MediaPool};
-use crate::project::Project;
+use crate::project::{Point, Project};
 use anyhow::{Result, anyhow};
-use std::f32::consts::FRAC_PI_4;
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4, SQRT_2};
 use std::sync::Arc;
 
 pub fn db_to_gain(db: f32) -> f32 {
@@ -29,6 +29,33 @@ pub fn pan_mono(pan: f32) -> (f32, f32) {
 pub fn pan_stereo(pan: f32) -> (f32, f32) {
     let p = pan.clamp(-1.0, 1.0);
     ((1.0 - p).min(1.0), (1.0 + p).min(1.0))
+}
+
+/// Where a track's fader and pan put it, applied after the effects. Mono material went in at
+/// −3 dB per side, so for it the pan law is [`pan_mono`] relative to the centre.
+fn fader_gains(stereo: bool, gain: f32, pan: f32) -> (f32, f32) {
+    let (l, r) = if stereo {
+        pan_stereo(pan)
+    } else {
+        let (l, r) = pan_mono(pan);
+        (l * SQRT_2, r * SQRT_2)
+    };
+    (gain * l, gain * r)
+}
+
+/// The value of an automation line at `at`: straight between points, level outside them.
+pub fn line_at(points: &[Point], at: u64) -> Option<f32> {
+    let i = points.partition_point(|p| p.at <= at);
+    let after = points.get(i);
+    let before = i.checked_sub(1).map(|b| &points[b]);
+    match (before, after) {
+        (Some(a), Some(b)) => {
+            let k = (at - a.at) as f64 / (b.at - a.at) as f64;
+            Some(a.value + (b.value - a.value) * k as f32)
+        }
+        (Some(p), None) | (None, Some(p)) => Some(p.value),
+        (None, None) => None,
+    }
 }
 
 #[derive(Clone)]
@@ -62,15 +89,9 @@ impl SessionClip {
         g
     }
 
-    /// Adds this clip's audio for timeline frames `[pos, pos + out_l.len())`.
-    pub fn render(
-        &self,
-        pos: u64,
-        track_pan: f32,
-        track_gain: f32,
-        out_l: &mut [f32],
-        out_r: &mut [f32],
-    ) {
+    /// Adds this clip's audio for timeline frames `[pos, pos + out_l.len())`, before the track's
+    /// effects and fader.
+    pub fn render(&self, pos: u64, out_l: &mut [f32], out_r: &mut [f32]) {
         let n = out_l.len() as u64;
         let from = pos.max(self.start);
         let to = (pos + n).min(self.end());
@@ -79,12 +100,11 @@ impl SessionClip {
         }
         let media_frames = self.media.frames() as u64;
         let stereo = self.media.channel_count() >= 2;
-        let (gl, gr) = if stereo {
-            pan_stereo(track_pan)
+        let g = if stereo {
+            self.gain
         } else {
-            pan_mono(track_pan)
+            self.gain * FRAC_1_SQRT_2
         };
-        let g = self.gain * track_gain;
         let src_l = &self.media.channels[0];
         let src_r = if stereo {
             &self.media.channels[1]
@@ -103,8 +123,8 @@ impl SessionClip {
             }
             let f = g * self.fade(i);
             let o = (t - pos) as usize;
-            out_l[o] += src_l[m as usize] * f * gl;
-            out_r[o] += src_r[m as usize] * f * gr;
+            out_l[o] += src_l[m as usize] * f;
+            out_r[o] += src_r[m as usize] * f;
         }
     }
 }
@@ -123,6 +143,56 @@ pub struct SessionTrack {
     pub clips: Vec<SessionClip>,
     pub drums: Vec<SessionDrums>,
     pub fx: FxChain,
+    pub volume_line: Vec<Point>,
+    pub pan_line: Vec<Point>,
+    /// Something on the track is stereo: pan is a balance then.
+    pub stereo: bool,
+    /// Left and right gain where the last block ended, so changes glide instead of clicking.
+    pub at_gain: Option<(f32, f32)>,
+}
+
+/// Automated gains are worked out this often and glide in between.
+const GAIN_STEP: usize = 64;
+
+impl SessionTrack {
+    fn gains(&self, at: u64) -> (f32, f32) {
+        let gain = match line_at(&self.volume_line, at) {
+            Some(db) => self.gain * db_to_gain(db),
+            None => self.gain,
+        };
+        let pan = self.pan + line_at(&self.pan_line, at).unwrap_or(0.0);
+        fader_gains(self.stereo, gain, pan)
+    }
+
+    /// The fader, pan and their automation over a stretch of the timeline starting at `pos`
+    /// (`moving` = the timeline runs; otherwise it stands at `pos`).
+    pub fn fade(&mut self, pos: u64, moving: bool, l: &mut [f32], r: &mut [f32]) {
+        let lines = !(self.volume_line.is_empty() && self.pan_line.is_empty());
+        let step = if lines && moving {
+            GAIN_STEP
+        } else {
+            l.len().max(1)
+        };
+        let mut done = 0;
+        for (cl, cr) in l.chunks_mut(step).zip(r.chunks_mut(step)) {
+            let n = cl.len();
+            let here = |k: usize| if moving { pos + k as u64 } else { pos };
+            let (l0, r0) = self.at_gain.unwrap_or_else(|| self.gains(here(done)));
+            done += n;
+            let (l1, r1) = self.gains(here(done));
+            if (l0, r0) == (l1, r1) {
+                cl.iter_mut().for_each(|v| *v *= l1);
+                cr.iter_mut().for_each(|v| *v *= r1);
+            } else {
+                for i in 0..n {
+                    let k = (i + 1) as f32 / n as f32;
+                    cl[i] *= l0 + (l1 - l0) * k;
+                    cr[i] *= r0 + (r1 - r0) * k;
+                }
+            }
+            self.at_gain = Some((l1, r1));
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -182,6 +252,8 @@ impl Session {
                 |name| pool.get(name).cloned(),
                 |name| pool.model(name).cloned(),
             )?;
+            let stereo = clips.iter().any(|c| c.media.channel_count() >= 2)
+                || drums.iter().any(SessionDrums::is_stereo);
             tracks.push(SessionTrack {
                 id: t.id,
                 gain: db_to_gain(t.volume_db),
@@ -194,6 +266,10 @@ impl Session {
                 clips,
                 drums,
                 fx,
+                volume_line: t.automation.volume.clone(),
+                pan_line: t.automation.pan.clone(),
+                stereo,
+                at_gain: None,
             });
         }
         Ok(Self {
@@ -251,19 +327,35 @@ mod tests {
     fn renders_window_and_reverse() {
         let c = clip(vec![1.0, 2.0, 3.0, 4.0], 2, false);
         let (mut l, mut r) = (vec![0.0; 4], vec![0.0; 4]);
+        c.render(0, &mut l, &mut r);
+        assert_eq!(l, r);
         // Hard-left pan: L gets the plain signal.
-        c.render(0, -1.0, 1.0, &mut l, &mut r);
+        let (gl, gr) = fader_gains(false, 1.0, -1.0);
+        l.iter_mut().for_each(|v| *v *= gl);
+        assert!(gr.abs() < 1e-6);
         assert_eq!(
             l.iter().map(|v| v.round()).collect::<Vec<_>>(),
             vec![0.0, 0.0, 1.0, 2.0]
         );
         let rc = clip(vec![1.0, 2.0, 3.0, 4.0], 0, true);
         let (mut l, mut r) = (vec![0.0; 4], vec![0.0; 4]);
-        rc.render(0, -1.0, 1.0, &mut l, &mut r);
+        rc.render(0, &mut l, &mut r);
+        l.iter_mut().for_each(|v| *v *= SQRT_2);
         assert_eq!(
             l.iter().map(|v| v.round()).collect::<Vec<_>>(),
             vec![4.0, 3.0, 2.0, 1.0]
         );
+    }
+
+    #[test]
+    fn automation_lines() {
+        let p = |at, value| Point { at, value };
+        let line = [p(100, 0.0), p(200, -10.0)];
+        assert_eq!(line_at(&[], 5), None);
+        assert_eq!(line_at(&line, 0), Some(0.0));
+        assert_eq!(line_at(&line, 150), Some(-5.0));
+        assert_eq!(line_at(&line, 200), Some(-10.0));
+        assert_eq!(line_at(&line, 9000), Some(-10.0));
     }
 
     #[test]
@@ -272,7 +364,8 @@ mod tests {
         c.fade_in = 5;
         c.fade_out = 5;
         let (mut l, mut r) = (vec![0.0; 10], vec![0.0; 10]);
-        c.render(0, -1.0, 1.0, &mut l, &mut r);
+        c.render(0, &mut l, &mut r);
+        l.iter_mut().for_each(|v| *v *= SQRT_2);
         assert_eq!(l[0], 0.0);
         assert!((l[2] - 0.4).abs() < 1e-6);
         assert_eq!(l[9], 0.0);
