@@ -1,13 +1,21 @@
 :root {
-  --bg: #15171c;
-  --panel: #1c1f25;
-  --line: #2b3039;
-  --text: #e8ecf1;
-  --muted: #8b95a1;
-  --btn: #262a32;
-  --btn-hover: #30353f;
-  --accent: #4f9cf9;
-  --rec: #e5484d;
+  /* The dark, recessed parts: tape window, panels, dialogs. */
+  --bg: #14171b;
+  --panel: #333942;
+  --card: #2a2f37;
+  --field: #1b1f25;
+  --line: #484f5a;
+  --text: #f1eee6;
+  --muted: #b3bac3;
+  --btn: #565f6b;
+  --btn-hover: #66707d;
+  --accent: #3b9af0;
+  --rec: #e0311f;
+  --lamp: #ffc23c;
+  /* The brushed front. */
+  --metal: #c6cac9;
+  --metal-ink: #23282b;
+  --label: #f3ecd6;
   color-scheme: dark;
 }
 
@@ -21,7 +29,7 @@ body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: "Instrument Sans Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 13px;
   overflow: hidden;
 }

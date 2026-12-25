@@ -7,9 +7,12 @@ import { S } from "@/strings";
 import { Arrange } from "./Arrange";
 import { BottomPanel } from "./BottomPanel";
 import { ConnectScreen } from "./ConnectScreen";
+import { cx } from "./cx";
+import { Deck } from "./Deck";
 import { BusyCover, EngineDialog } from "./EngineDialog";
 import { Notices } from "./Notices";
 import { TopBar } from "./TopBar";
+import { Transport } from "./Transport";
 import { Tuner } from "./Tuner";
 import s from "./ui.module.css";
 
@@ -63,6 +66,7 @@ function useShortcuts() {
 export function Daw() {
   const connState = useDaw((st) => st.connState);
   const connect = useDaw((st) => st.connect);
+  const edges = useDaw((st) => st.edges);
   // Every component below reads `S` while rendering: re-rendering from here switches them all.
   useDaw((st) => st.lang);
   useShortcuts();
@@ -90,13 +94,15 @@ export function Daw() {
     );
   }
   return (
-    <div className={s.app}>
+    <div className={cx(s.app, s[`edge_${edges}`])}>
+      <Deck />
       <TopBar />
       <Arrange />
-      <div>
+      <div className={s.console}>
         <BottomPanel />
-        <div className={s.footer}>{S.shortcuts}</div>
+        <Transport />
       </div>
+      <div className={s.footer}>{S.shortcuts}</div>
       <EngineDialog />
       <Tuner />
       <BusyCover />

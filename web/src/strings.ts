@@ -270,6 +270,14 @@ const en = {
   toneSaved: (name: string) => `Tone saved: ${name}`,
   presetEmpty: "Give the tone a name, on a track that has effects.",
   presetLost: "This tone's files aren't in this browser any more.",
+  left: "Left",
+  right: "Right",
+  timeSignature: "Time signature",
+  look: "Look",
+  edges: "Sides of the machine",
+  edgeNames: { wood: "Wood", dark: "Dark", none: "None" } as Record<string, string>,
+  channelTone: "Its effects",
+  noEffects: "No effects yet.",
   shortcuts: "Space play/stop · R record · L loop · K click · A lines · S split · Del delete · Ctrl+Z / Ctrl+Shift+Z · Ctrl+D duplicate · +/− zoom · right-click a clip for more",
 };
 
@@ -295,7 +303,7 @@ const tr: Strings = {
   play: "Çal",
   stop: "Durdur",
   spaceKey: "Boşluk",
-  record: "Kaydet",
+  record: "Kayıt",
   loop: "Döngü",
   metronome: "Metronom",
   undo: "Geri al",
@@ -535,6 +543,14 @@ const tr: Strings = {
   toneSaved: (name: string) => `Ton kaydedildi: ${name}`,
   presetEmpty: "Efekti olan bir kanalda tona bir ad ver.",
   presetLost: "Bu tonun dosyaları artık bu tarayıcıda yok.",
+  left: "Sol",
+  right: "Sağ",
+  timeSignature: "Ölçü birimi",
+  look: "Görünüm",
+  edges: "Makinenin kenarları",
+  edgeNames: { wood: "Ahşap", dark: "Koyu", none: "Yok" },
+  channelTone: "Efektleri",
+  noEffects: "Henüz efekt yok.",
   shortcuts: "Boşluk çal/durdur · R kayıt · L döngü · K metronom · A çizgiler · S böl · Del sil · Ctrl+Z / Ctrl+Shift+Z · Ctrl+D kopyala · +/− yakınlaştır · daha fazlası için klibe sağ tıkla",
 };
 

@@ -5,7 +5,7 @@ import { MockEngine } from "@/engine/mock";
 import { sendToEngine, takeFromEngine } from "@/engine/transfer";
 import { Links } from "@/browser/links";
 import { OpfsStore } from "@/browser/storage";
-import type { DriveProject, DriveStatus, EngineEvent, Meters, Peaks, Project, Status } from "@/engine/protocol";
+import { type DriveProject, type DriveStatus, type EngineEvent, type Meters, type Peaks, type Project, type Status, framesPerBar } from "@/engine/protocol";
 import { MeterBallistics, type Snap } from "@/lib/audio-math";
 import { PeaksCache } from "@/lib/peaks-cache";
 import { MIN_ENGINE, isOlder } from "@/lib/version";
@@ -29,6 +29,11 @@ const TOKEN_KEY = "daw.engine.token";
 /** Where the work was done last: "browser" or "engine". */
 const MODE_KEY = "daw.mode";
 const COUNT_KEY = "daw.countin";
+const EDGES_KEY = "daw.edges";
+
+/** What the machine's sides are made of. */
+export const EDGES = ["wood", "dark", "none"] as const;
+export type Edges = (typeof EDGES)[number];
 
 const emptyStatus: Status = {
   position: 0,
@@ -74,6 +79,7 @@ export interface DawState {
   countIn: number;
   /** The automation line shown over the tracks. */
   lineMode: LineMode;
+  edges: Edges;
   tunerOpen: boolean;
   /** What the tuner heard last. */
   heard: { hz: number | null; clarity: number; level: number } | null;
@@ -109,6 +115,9 @@ export interface DawState {
   select(clip: number | null, track?: number | null): void;
   setPanel(p: Panel): void;
   setCountIn(bars: number): void;
+  setEdges(e: Edges): void;
+  /** Adds an audio track, or a drum track with a pattern at the playhead. */
+  addTrack(drums: boolean): Promise<void>;
   setLineMode(m?: LineMode): void;
   setTuner(open: boolean): void;
   /** ●: starts recording (with the count-in), stops it, or offers the engine in the browser. */
@@ -280,7 +289,7 @@ export const useDaw = create<DawState>((set, get) => {
     meters: newMeters(),
     meterTick: 0,
     notices: [],
-    view: { start: 0, fpp: 400, trackHeight: 84 },
+    view: { start: 0, fpp: 400, trackHeight: 76 },
     snap: "beat",
     selectedClip: null,
     selectedTrack: null,
@@ -291,6 +300,7 @@ export const useDaw = create<DawState>((set, get) => {
     driveProjects: null,
     lang: "en",
     countIn: 1,
+    edges: "wood",
     lineMode: "off",
     tunerOpen: false,
     heard: null,
@@ -485,6 +495,27 @@ export const useDaw = create<DawState>((set, get) => {
       storage()?.setItem(COUNT_KEY, String(countIn));
       set({ countIn });
     },
+    setEdges(edges) {
+      storage()?.setItem(EDGES_KEY, edges);
+      set({ edges });
+    },
+    async addTrack(drums) {
+      const { project, status, run, select, setPanel } = get();
+      if (!project) return;
+      if (!drums) {
+        const r = await run<{ track_id: number }>("track.add", { name: S.trackName(project.tracks.length + 1), input: 0 });
+        if (r) select(null, r.track_id);
+        return;
+      }
+      const r = await run<{ track_id: number }>("track.add", { name: S.drumTrackName, input: null });
+      if (!r) return;
+      const bar = framesPerBar(project);
+      const c = await run<{ clip_id: number }>("drums.add", { track_id: r.track_id, start: Math.round(Math.floor(status.position / bar) * bar), bars: 2 });
+      if (c) {
+        select(c.clip_id, r.track_id);
+        setPanel("drums");
+      }
+    },
     setLineMode(m) {
       set({ lineMode: m ?? LINE_MODES[(LINE_MODES.indexOf(get().lineMode) + 1) % LINE_MODES.length] });
     },
@@ -504,6 +535,8 @@ export const useDaw = create<DawState>((set, get) => {
     initLang() {
       const bars = Number(storage()?.getItem(COUNT_KEY) ?? 1);
       if ([0, 1, 2].includes(bars)) set({ countIn: bars });
+      const edges = storage()?.getItem(EDGES_KEY) as Edges | null;
+      if (edges && EDGES.includes(edges)) set({ edges });
       const l = initialLang(storage()?.getItem(LANG_KEY) ?? null, typeof navigator === "undefined" ? undefined : navigator.language);
       applyLang(l);
       set({ lang: l });

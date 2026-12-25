@@ -14,7 +14,9 @@ import { FilePicker, type PickMode } from "@/components/FilePicker";
 import { LangSwitch } from "@/components/LangSwitch";
 import { Mixer } from "@/components/Mixer";
 import { Setup } from "@/components/Setup";
+import { Deck } from "@/components/Deck";
 import { TopBar } from "@/components/TopBar";
+import { Transport } from "@/components/Transport";
 import { ERR_NOT_REACHABLE } from "@/engine/conn";
 import { useDaw } from "@/store";
 import { S } from "@/strings";
@@ -45,6 +47,9 @@ function captureTimelineText(): string[] {
     stroke() {},
     rect() {},
     clip() {},
+    closePath() {},
+    fill() {},
+    createLinearGradient: () => ({ addColorStop() {} }),
     save() {},
     restore() {},
     translate() {},
@@ -132,7 +137,7 @@ describe("Turkish ?demo rendering and reactive i18n", () => {
     useDaw.getState().setLang("tr");
 
     // TopBar & Arrange & Daw shell
-    const topHtml = render(createElement(TopBar));
+    const topHtml = [Deck, TopBar, Transport].map((c) => render(createElement(c as React.FC))).join("\n");
     expect(topHtml).toContain("Çal / Durdur (Boşluk)");
     expect(topHtml).toContain("48 kHz · 128 · kesinti 0");
     expect(topHtml).toContain('<option value="bar">ölçü</option>');
@@ -142,8 +147,9 @@ describe("Turkish ?demo rendering and reactive i18n", () => {
     expect(topHtml).toContain('<option value="off">kapalı</option>');
 
     const arrangeHtml = render(createElement(Arrange));
-    expect(arrangeHtml).toContain("+ Ses kanalı");
-    expect(arrangeHtml).toContain("+ Davul kanalı");
+    expect(topHtml).toContain("+ Ses kanalı");
+    expect(topHtml).toContain("+ Davul kanalı");
+    expect(topHtml).toContain("Kayıt");
     expect(arrangeHtml).toContain('title="Yeniden adlandırmak için çift tıkla"');
     expect(arrangeHtml).toContain('title="Kayıt için hazırla"');
     expect(arrangeHtml).toContain('title="Girişi bu kanaldan dinle"');
@@ -250,6 +256,7 @@ describe("Turkish ?demo rendering and reactive i18n", () => {
     expect(setupHtml).toContain("bu proje Drive&#x27;da");
 
     // Right-click clip menus (audio + drum)
+    expect(setupHtml).toContain("Makinenin kenarları");
     const project = useDaw.getState().project!;
     const audioMenuHtml = render(
       createElement(ClipMenu, {
@@ -340,7 +347,7 @@ describe("Turkish ?demo rendering and reactive i18n", () => {
     // Switching back to English updates all already-imported components and canvas cleanly
     useDaw.getState().setLang("en");
     useDaw.getState().setPanel("mixer");
-    const topEn = render(createElement(TopBar));
+    const topEn = [Deck, TopBar, Transport].map((c) => render(createElement(c as React.FC))).join("\n");
     expect(topEn).toContain("Play / Stop (Space)");
     expect(topEn).toContain("48 kHz · 128 · xruns 0");
     expect(topEn).toContain('<option value="bar">bar</option>');

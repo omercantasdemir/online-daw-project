@@ -6,19 +6,37 @@ import { S } from "@/strings";
 import { type DropTarget, RULER, type View, frameToX } from "./geometry";
 import { type LineMode, type LineParam, formatLineValue, linesOf, valueToY } from "./lines";
 
-export const TRACK_COLORS = ["#4f9cf9", "#f97c4f", "#57c785", "#c77dff", "#f2c94c", "#4fd1c5", "#f45b8d", "#9aa5b1"];
+export const TRACK_COLORS = ["#1e90f0", "#f4761b", "#2fb35a", "#8b5cf0", "#e0a106", "#ee417c", "#12a9a0", "#7d8b99"];
+
+/** A track keeps its colour when it's moved: it goes by age, not by place. */
+export function trackColor(tracks: readonly Pick<Track, "id">[], id: number): string {
+  return TRACK_COLORS[tracks.filter((t) => t.id < id).length % TRACK_COLORS.length];
+}
+
+/** A colour mixed with white (`k` > 0) or black (`k` < 0). */
+export function shade(hex: string, k: number): string {
+  const n = Number.parseInt(hex.slice(1), 16);
+  const to = k > 0 ? 255 : 0;
+  const c = [n >> 16, (n >> 8) & 255, n & 255].map((v) => Math.round(v + (to - v) * Math.abs(k)));
+  return `rgb(${c.join(",")})`;
+}
+
+const FONT = '"Instrument Sans Variable", system-ui, sans-serif';
 
 export const THEME = {
-  bg: "#15171c",
-  lane: "#1b1e24",
-  laneAlt: "#191c21",
-  grid: "#262a32",
-  gridBar: "#333945",
-  ruler: "#101216",
-  rulerText: "#9aa3ad",
-  playhead: "#ff5a5a",
-  loop: "rgba(79, 156, 249, 0.12)",
-  loopEdge: "#4f9cf9",
+  bg: "#14171b",
+  lane: "#1f2329",
+  laneAlt: "#1b1f24",
+  laneOn: "#28323f",
+  grid: "#292e36",
+  gridBar: "#3a414b",
+  ruler: "#e6e1d2",
+  rulerText: "#3d3829",
+  rulerLine: "#a79f86",
+  playhead: "#ff3b24",
+  loop: "rgba(224, 161, 6, 0.10)",
+  loopEdge: "#e08600",
+  splice: "#efeadb",
   selected: "#ffffff",
   text: "#e8ecf1",
   line: "#f2c94c",
@@ -44,6 +62,7 @@ export interface DrawInput {
   position: number;
   peaks: PeaksCache | null;
   selectedClip: number | null;
+  selectedTrack?: number | null;
   preview: Preview | null;
   dropTarget?: DropTarget | null;
   lineMode?: LineMode;
@@ -51,6 +70,71 @@ export interface DrawInput {
   linePreview?: LinePreview | null;
   /** Timeline frame where the running recording started. */
   recordFrom?: number | null;
+}
+
+/** A rounded box (older canvases have no roundRect). */
+function box(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2));
+  else ctx.rect(x, y, w, h);
+}
+
+/** A clip's body: glossy tape in the track's colour, with a darker band for its name. */
+function drawBody(ctx: CanvasRenderingContext2D, x0: number, x1: number, top: number, h: number, color: string) {
+  const g = ctx.createLinearGradient(0, top, 0, top + h);
+  g.addColorStop(0, shade(color, 0.28));
+  g.addColorStop(0.32, color);
+  g.addColorStop(1, shade(color, -0.3));
+  ctx.fillStyle = g;
+  box(ctx, x0, top, x1 - x0, h, 8);
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = "rgba(0, 0, 0, 0.3)";
+  ctx.fillRect(x0, top, x1 - x0, TITLE);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
+  ctx.fillRect(x0, top, x1 - x0, 1);
+  // Splicing tape where it was cut.
+  if (x1 - x0 > 40) {
+    ctx.fillStyle = THEME.splice;
+    for (const [a, b] of [
+      [x0 - 3, x0 + 4],
+      [x1 - 4, x1 + 3],
+    ]) {
+      ctx.beginPath();
+      ctx.moveTo(a + 3, top);
+      ctx.lineTo(b + 3, top);
+      ctx.lineTo(b - 3, top + h);
+      ctx.lineTo(a - 3, top + h);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+/** Height of the band with a clip's name. */
+const TITLE = 16;
+
+function drawTitle(ctx: CanvasRenderingContext2D, text: string, x0: number, x1: number, top: number) {
+  // A clip that starts left of the screen still shows its name.
+  const x = Math.max(x0, 0) + 10;
+  if (x1 - x < 12) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, top, x1 - x - 8, TITLE);
+  ctx.clip();
+  ctx.fillStyle = "#ffffff";
+  ctx.font = `600 11.5px ${FONT}`;
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, top + TITLE / 2 + 0.5);
+  ctx.restore();
+}
+
+function drawSelected(ctx: CanvasRenderingContext2D, x0: number, x1: number, top: number, h: number) {
+  ctx.strokeStyle = THEME.selected;
+  ctx.lineWidth = 2;
+  box(ctx, x0 + 1, top + 1, Math.max(2, x1 - x0 - 2), h - 2, 7);
+  ctx.stroke();
 }
 
 export interface LinePreview {
@@ -82,21 +166,22 @@ function drawRuler(ctx: CanvasRenderingContext2D, d: DrawInput) {
   const beat = framesPerBeat(p);
   const pxBar = bar / v.fpp;
   const every = pxBar < 30 ? Math.ceil(30 / pxBar) : 1;
-  ctx.font = "11px system-ui, sans-serif";
+  ctx.font = `600 12px ${FONT}`;
   ctx.textBaseline = "middle";
   const first = Math.floor(v.start / bar);
   for (let b = first; ; b++) {
     const x = frameToX(b * bar, v);
     if (x > width) break;
     if (b % every === 0) {
-      ctx.fillStyle = THEME.rulerText;
+      ctx.fillStyle = THEME.rulerLine;
       ctx.fillRect(Math.round(x), RULER - 10, 1, 10);
+      ctx.fillStyle = THEME.rulerText;
       ctx.fillText(String(b + 1), Math.round(x) + 4, RULER / 2 - 2);
     }
     if (pxBar > 60) {
       for (let k = 1; k < p.time_signature[0]; k++) {
         const bx = frameToX(b * bar + k * beat, v);
-        ctx.fillStyle = THEME.gridBar;
+        ctx.fillStyle = THEME.rulerLine;
         ctx.fillRect(Math.round(bx), RULER - 5, 1, 5);
       }
     }
@@ -104,8 +189,8 @@ function drawRuler(ctx: CanvasRenderingContext2D, d: DrawInput) {
   if (p.loop_range) {
     const x0 = frameToX(p.loop_range.start, v);
     const x1 = frameToX(p.loop_range.end, v);
-    ctx.fillStyle = p.loop_enabled ? "rgba(79,156,249,0.45)" : "rgba(154,163,173,0.25)";
-    ctx.fillRect(x0, RULER - 6, x1 - x0, 6);
+    ctx.fillStyle = p.loop_enabled ? THEME.loopEdge : "rgba(61,56,41,0.25)";
+    ctx.fillRect(x0, 0, x1 - x0, 4);
   }
 }
 
@@ -130,10 +215,7 @@ function drawClip(ctx: CanvasRenderingContext2D, d: DrawInput, c: Clip, t: Track
   const x1 = frameToX(c.start + c.length, v);
   if (x1 < 0 || x0 > width) return;
   const sel = d.selectedClip === c.id;
-  ctx.fillStyle = color + "33";
-  ctx.fillRect(x0, top + 2, x1 - x0, h - 4);
-  ctx.fillStyle = color + "cc";
-  ctx.fillRect(x0, top + 2, x1 - x0, 14);
+  drawBody(ctx, x0, x1, top + 3, h - 6, color);
   // Waveform
   const vx0 = Math.max(0, Math.floor(x0));
   const vx1 = Math.min(width, Math.ceil(x1));
@@ -143,7 +225,7 @@ function drawClip(ctx: CanvasRenderingContext2D, d: DrawInput, c: Clip, t: Track
     const tl0 = v.start + vx0 * v.fpp;
     if (!c.reverse) {
       const data = d.peaks.columns(c.media, c.offset + (tl0 - c.start), v.fpp, cols);
-      if (data) drawWave(ctx, data, vx0, top + 18, h - 22, color, c);
+      if (data) drawWave(ctx, data, vx0, top + 21, h - 26, c);
     } else {
       const mediaEnd = c.offset + c.length;
       const from = mediaEnd - (tl0 - c.start) - cols * v.fpp;
@@ -154,32 +236,34 @@ function drawClip(ctx: CanvasRenderingContext2D, d: DrawInput, c: Clip, t: Track
           rev[i * 2] = data[(cols - 1 - i) * 2];
           rev[i * 2 + 1] = data[(cols - 1 - i) * 2 + 1];
         }
-        drawWave(ctx, rev, vx0, top + 18, h - 22, color, c);
+        drawWave(ctx, rev, vx0, top + 21, h - 26, c);
       }
     }
   }
   // Fades
   const fi = frameToX(c.start + c.fade_in, v);
   const fo = frameToX(c.start + c.length - c.fade_out, v);
-  ctx.strokeStyle = "#ffffffaa";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(x0, top + h - 2);
-  ctx.lineTo(fi, top + 2);
-  ctx.lineTo(fo, top + 2);
-  ctx.lineTo(x1, top + h - 2);
-  ctx.stroke();
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(fi - 3, top + 1, 6, 6);
-  ctx.fillRect(fo - 3, top + 1, 6, 6);
+  // What a fade takes away goes dark.
+  ctx.fillStyle = "rgba(10, 12, 15, 0.55)";
+  for (const [edge, at] of [
+    [x0, fi],
+    [x1, fo],
+  ]) {
+    if (Math.abs(at - edge) < 1) continue;
+    ctx.beginPath();
+    ctx.moveTo(edge, top + 3);
+    ctx.lineTo(at, top + 3);
+    ctx.lineTo(edge, top + h - 3);
+    ctx.fill();
+  }
+  if (sel || c.fade_in > 0 || c.fade_out > 0) {
+    ctx.fillStyle = "#ffffff";
+    for (const x of [fi, fo]) {
+      box(ctx, x - 4, top + 1, 8, 8, 4);
+      ctx.fill();
+    }
+  }
   // Label
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(x0, top, x1 - x0, h);
-  ctx.clip();
-  ctx.fillStyle = THEME.bg;
-  ctx.font = "11px system-ui, sans-serif";
-  ctx.textBaseline = "middle";
   const st = c.stretch;
   const tags = [
     c.takes && c.takes.length > 1 ? S.takeOf((c.take ?? 0) + 1, c.takes.length) : "",
@@ -190,19 +274,14 @@ function drawClip(ctx: CanvasRenderingContext2D, d: DrawInput, c: Clip, t: Track
   ]
     .filter(Boolean)
     .join(" · ");
-  ctx.fillText(clipName(c, t) + (tags ? `  ${tags}` : ""), x0 + 5, top + 9);
-  ctx.restore();
-  if (sel) {
-    ctx.strokeStyle = THEME.selected;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x0 + 1, top + 3, x1 - x0 - 2, h - 6);
-  }
+  drawTitle(ctx, clipName(c, t) + (tags ? `  ${tags}` : ""), x0, x1, top + 3);
+  if (sel) drawSelected(ctx, x0, x1, top + 3, h - 6);
 }
 
-function drawWave(ctx: CanvasRenderingContext2D, data: Float32Array, x0: number, top: number, h: number, color: string, c: Clip) {
+function drawWave(ctx: CanvasRenderingContext2D, data: Float32Array, x0: number, top: number, h: number, c: Clip) {
   const mid = top + h / 2;
   const g = Math.pow(10, c.gain_db / 20);
-  ctx.fillStyle = color;
+  ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
   for (let i = 0; i < data.length / 2; i++) {
     const mn = Math.max(-1, data[i * 2] * g);
     const mx = Math.min(1, data[i * 2 + 1] * g);
@@ -220,33 +299,23 @@ function drawDrums(ctx: CanvasRenderingContext2D, d: DrawInput, dc: DrumClip, to
   const x0 = frameToX(start, v);
   const x1 = frameToX(start + len, v);
   if (x1 < 0 || x0 > width) return;
-  ctx.fillStyle = color + "26";
-  ctx.fillRect(x0, top + 2, x1 - x0, h - 4);
-  ctx.fillStyle = color + "cc";
-  ctx.fillRect(x0, top + 2, x1 - x0, 14);
+  drawBody(ctx, x0, x1, top + 3, h - 6, color);
   const lanes = Math.max(1, dc.lanes.length);
-  const laneH = (h - 22) / lanes;
+  const laneH = (h - 26) / lanes;
   const steps = dc.bars * dc.steps_per_bar;
   const stepW = (x1 - x0) / (bars * dc.steps_per_bar);
   dc.lanes.forEach((l, li) => {
     for (let s = 0; s < Math.min(steps, bars * dc.steps_per_bar); s++) {
       const vel = l.steps[s] ?? 0;
       if (!vel) continue;
-      ctx.fillStyle = color;
+      ctx.fillStyle = "#ffffff";
       ctx.globalAlpha = 0.35 + 0.65 * (vel / 127);
-      ctx.fillRect(x0 + s * stepW + 1, top + 18 + li * laneH + 1, Math.max(1, stepW - 2), Math.max(1, laneH - 2));
+      ctx.fillRect(x0 + s * stepW + 1, top + 21 + li * laneH + 1, Math.max(1, stepW - 2), Math.max(1, laneH - 2));
     }
   });
   ctx.globalAlpha = 1;
-  ctx.fillStyle = THEME.bg;
-  ctx.font = "11px system-ui, sans-serif";
-  ctx.textBaseline = "middle";
-  ctx.fillText(S.drumClipLabel(bars), x0 + 5, top + 9);
-  if (d.selectedClip === dc.id) {
-    ctx.strokeStyle = THEME.selected;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x0 + 1, top + 3, x1 - x0 - 2, h - 6);
-  }
+  drawTitle(ctx, S.drumClipLabel(bars), x0, x1, top + 3);
+  if (d.selectedClip === dc.id) drawSelected(ctx, x0, x1, top + 3, h - 6);
 }
 
 /** A track's volume or pan line, over its clips. */
@@ -319,8 +388,7 @@ function drawRecording(ctx: CanvasRenderingContext2D, d: DrawInput, from: number
 function drawDropTarget(ctx: CanvasRenderingContext2D, d: DrawInput, target: DropTarget) {
   const { project: p, view: v, width, height, scrollY } = d;
   const isNew = target.trackIndex == null;
-  const colorIdx = isNew ? p.tracks.length : target.trackIndex!;
-  const color = TRACK_COLORS[colorIdx % TRACK_COLORS.length];
+  const color = isNew ? TRACK_COLORS[p.tracks.length % TRACK_COLORS.length] : trackColor(p.tracks, p.tracks[target.trackIndex!].id);
 
   let top: number;
   let h: number;
@@ -377,8 +445,8 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, d: DrawInput) {
   ctx.fillRect(0, 0, width, height);
   ctx.save();
   ctx.translate(0, -d.scrollY);
-  p.tracks.forEach((_, i) => {
-    ctx.fillStyle = i % 2 ? THEME.laneAlt : THEME.lane;
+  p.tracks.forEach((t, i) => {
+    ctx.fillStyle = d.selectedTrack === t.id ? THEME.laneOn : i % 2 ? THEME.laneAlt : THEME.lane;
     ctx.fillRect(0, RULER + i * v.trackHeight, width, v.trackHeight);
   });
   drawGrid(ctx, { ...d, height: height + d.scrollY });
@@ -389,13 +457,13 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, d: DrawInput) {
     ctx.fillRect(x0, RULER, x1 - x0, height + d.scrollY);
   }
   p.tracks.forEach((t, i) => {
-    const color = TRACK_COLORS[i % TRACK_COLORS.length];
+    const color = trackColor(p.tracks, t.id);
     const top = RULER + i * v.trackHeight;
     for (const dc of t.drums) drawDrums(ctx, d, dc, top, v.trackHeight, color);
     for (const c of t.clips) {
       const pc = withPreview(c, d.preview);
       const ti = d.preview?.clipId === c.id && d.preview.track !== undefined ? d.preview.track : i;
-      drawClip(ctx, d, pc, t, RULER + ti * v.trackHeight, v.trackHeight, TRACK_COLORS[ti % TRACK_COLORS.length]);
+      drawClip(ctx, d, pc, t, RULER + ti * v.trackHeight, v.trackHeight, ti === i ? color : trackColor(p.tracks, p.tracks[ti].id));
     }
   });
   if (d.recordFrom != null) drawRecording(ctx, d, d.recordFrom);
@@ -405,7 +473,13 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, d: DrawInput) {
   drawRuler(ctx, d);
   const px = frameToX(d.position, v);
   if (px >= 0 && px <= width) {
+    // The tape head: a red line between two bright edges.
+    ctx.fillStyle = "rgba(255, 255, 255, 0.07)";
+    ctx.fillRect(px - 13, 0, 26, height);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.fillRect(px - 14, 0, 1.5, height);
+    ctx.fillRect(px + 12.5, 0, 1.5, height);
     ctx.fillStyle = THEME.playhead;
-    ctx.fillRect(Math.round(px), 0, 2, height);
+    ctx.fillRect(px - 1.5, 0, 3, height);
   }
 }

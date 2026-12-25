@@ -7,6 +7,7 @@ import { useDaw } from "@/store";
 import { S } from "@/strings";
 import { BrowserSetup } from "./BrowserSetup";
 import { cx } from "./cx";
+import { EdgesSection } from "./Edges";
 import { DriveSection } from "./DriveSection";
 import { FilePicker, PathField } from "./FilePicker";
 import s from "./ui.module.css";
@@ -256,6 +257,7 @@ function EngineSetup() {
           </div>
         </div>
       )}
+      <EdgesSection />
     </div>
   );
 }

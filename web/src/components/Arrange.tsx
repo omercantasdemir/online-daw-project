@@ -6,9 +6,10 @@ import { filterAudioFiles } from "@/browser/decode";
 import type { AudioFilesHandler } from "@/engine/conn";
 import { type Track, framesPerBar } from "@/engine/protocol";
 import { snapFrames, snapTo } from "@/lib/audio-math";
+import { Playhead, tapeStart } from "@/lib/playhead";
 import { useDaw } from "@/store";
 import { S } from "@/strings";
-import { type LinePreview, THEME, TRACK_COLORS, type Preview, drawTimeline } from "@/timeline/draw";
+import { type LinePreview, THEME, type Preview, drawTimeline, trackColor } from "@/timeline/draw";
 import {
   type DropTarget,
   RULER,
@@ -77,7 +78,7 @@ function TrackHeader({ t, index }: { t: Track; index: number }) {
           <ClipMenu x={menu.x} y={menu.y} rows={trackMenu(project, index, S, () => setEditing(true), (name) => useDaw.getState().notify("info", S.deleted(name)))} onClose={closeMenu} />,
           document.body, // the headers scroll with a transform, which would carry the menu along
         )}
-      <div className={s.trackColor} style={{ background: TRACK_COLORS[index % TRACK_COLORS.length] }} />
+      <div className={s.trackColor} style={{ background: project ? trackColor(project.tracks, t.id) : undefined }} />
       <div className={s.trackBody}>
         {editing ? (
           <input
@@ -95,6 +96,7 @@ function TrackHeader({ t, index }: { t: Track; index: number }) {
             <div className={s.trackName} onDoubleClick={() => setEditing(true)} title={S.renameTrackHelp}>
               {t.name}
             </div>
+            {t.fx.length > 0 && <span className={s.trackFx}>{S.fxCount(t.fx.filter((f) => !f.bypass).length)}</span>}
             <button
               className={cx(s.btn, s.small)}
               title={S.trackMenu}
@@ -142,7 +144,6 @@ function TrackHeader({ t, index }: { t: Track; index: number }) {
           )}
         </div>
         {height > 60 && <HMeter m={meters.tracks[index]} />}
-        {height > 70 && t.fx.length > 0 && <span className={s.muted} style={{ fontSize: 10 }}>{S.fxCount(t.fx.filter((f) => !f.bypass).length)}</span>}
       </div>
     </div>
   );
@@ -193,6 +194,11 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
   const closeMenu = useCallback(() => setMenu(null), []);
   const lineMode = useDaw((st) => st.lineMode);
   const recordFrom = useDaw((st) => st.recordFrom);
+  const selectedTrack = useDaw((st) => st.selectedTrack);
+  const [fontReady, setFontReady] = useState(false);
+  useEffect(() => {
+    void document.fonts?.load('600 12px "Instrument Sans Variable"').then(() => setFontReady(true));
+  }, []);
   const [linePreview, setLinePreview] = useState<LinePreview | null>(null);
   const pointAdded = useRef(0);
   const drag = useRef<Drag | null>(null);
@@ -216,12 +222,23 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
     if (scrollY > maxScroll) setScrollY(maxScroll);
   }, [maxScroll, scrollY]);
 
-  // Keep the playhead in view while playing.
+  // While playing the tape runs under the head in the middle, until someone scrolls elsewhere.
+  const free = useRef(false);
+  const head = useRef<Playhead | null>(null);
+  const rate = project?.sample_rate ?? 48000;
+  const loop = project?.loop_enabled ? project.loop_range : null;
+  useEffect(() => {
+    free.current = false;
+    head.current = status.playing ? new Playhead(rate) : null;
+  }, [status.playing, rate]);
   useEffect(() => {
     if (!status.playing) return;
-    const x = (status.position - view.start) / view.fpp;
-    if (x > size.w * 0.9 || x < 0) setView({ start: Math.max(0, status.position - size.w * 0.1 * view.fpp) });
-  }, [status.position, status.playing, size.w, view.start, view.fpp, setView]);
+    head.current?.tell(status.position, performance.now());
+    if (free.current || drag.current) return;
+    const v = useDaw.getState().view;
+    const start = tapeStart(status.position, size.w, v.fpp, v.start, loop);
+    if (start !== v.start) setView({ start });
+  }, [status, loop, size.w, setView]);
 
   useEffect(() => {
     if (!canDropFiles || !hasProject) {
@@ -233,6 +250,7 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
   useEffect(() => {
     const c = canvas.current;
     if (!c || !project) return;
+    let frame = 0;
     const dpr = window.devicePixelRatio || 1;
     c.width = Math.round(size.w * dpr);
     c.height = Math.round(size.h * dpr);
@@ -240,8 +258,20 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const p = loopPreview ? { ...project, loop_range: loopPreview, loop_enabled: true } : project;
-    drawTimeline(ctx, { project: p, view, width: size.w, height: size.h, scrollY, position: status.position, peaks, selectedClip, preview, dropTarget: dropPreview, lineMode, linePreview, recordFrom });
-  }, [lineMode, linePreview, recordFrom, project, view, size, scrollY, status.position, peaks, peaksTick, selectedClip, preview, dropPreview, loopPreview, lang]);
+    const draw = (position: number, start: number) =>
+      drawTimeline(ctx, { project: p, view: { ...view, start }, width: size.w, height: size.h, scrollY, position, peaks, selectedClip, selectedTrack, preview, dropTarget: dropPreview, lineMode, linePreview, recordFrom });
+    if (!status.playing) {
+      draw(status.position, view.start);
+      return;
+    }
+    const run = () => {
+      const at = head.current?.at(performance.now(), loop) ?? status.position;
+      draw(at, free.current || drag.current ? view.start : tapeStart(at, size.w, view.fpp, view.start, loop));
+      frame = requestAnimationFrame(run);
+    };
+    run();
+    return () => cancelAnimationFrame(frame);
+  }, [fontReady, selectedTrack, status.playing, loop, lineMode, linePreview, recordFrom, project, view, size, scrollY, status.position, peaks, peaksTick, selectedClip, preview, dropPreview, loopPreview, lang]);
 
   if (!project) return <div className={s.empty}>{S.noProject}</div>;
 
@@ -292,6 +322,7 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
 
   const onPointerDown = async (e: React.PointerEvent) => {
     if (e.button === 1 || (e.button === 0 && e.altKey)) {
+      free.current = true;
       drag.current = { kind: "pan", x0: e.clientX, start: view.start };
       canvas.current!.setPointerCapture(e.pointerId);
       return;
@@ -485,6 +516,7 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
       setView(zoomAt(view, x, e.deltaY > 0 ? 1.2 : 1 / 1.2));
     } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
       const d = e.deltaX || e.deltaY;
+      free.current = true;
       setView({ start: Math.max(0, view.start + d * view.fpp) });
     } else {
       setScrollY(Math.min(maxScroll, Math.max(0, scrollY + e.deltaY)));
@@ -546,33 +578,10 @@ export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
     void handleAudioFiles(audioFiles, target.trackId, target.startFrame);
   };
 
-  const addTrack = async (drums: boolean) => {
-    if (drums) {
-      const r = await run<{ track_id: number }>("track.add", { name: S.drumTrackName, input: null });
-      if (!r) return;
-      const bar = framesPerBar(project);
-      const c = await run<{ clip_id: number }>("drums.add", { track_id: r.track_id, start: Math.round(Math.floor(status.position / bar) * bar), bars: 2 });
-      if (c) {
-        select(c.clip_id, r.track_id);
-        setPanel("drums");
-      }
-    } else {
-      const r = await run<{ track_id: number }>("track.add", { name: S.trackName(project.tracks.length + 1), input: 0 });
-      if (r) select(null, r.track_id);
-    }
-  };
-
   return (
     <div className={s.arrange}>
       <div className={s.headers}>
-        <div className={s.headerRuler}>
-          <button className={cx(s.btn, s.small)} onClick={() => addTrack(false)}>
-            {S.addTrack}
-          </button>
-          <button className={cx(s.btn, s.small)} onClick={() => addTrack(true)}>
-            {S.addDrums}
-          </button>
-        </div>
+        <div className={s.headerRuler} />
         <div style={{ transform: `translateY(${-scrollY}px)` }} onWheel={(e) => setScrollY(Math.min(maxScroll, Math.max(0, scrollY + e.deltaY)))}>
           {project.tracks.map((t, i) => (
             <TrackHeader key={t.id} t={t} index={i} />

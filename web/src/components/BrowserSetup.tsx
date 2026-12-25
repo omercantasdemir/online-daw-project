@@ -9,6 +9,7 @@ import { useDaw } from "@/store";
 import { S } from "@/strings";
 import { cx } from "./cx";
 import { DriveSection } from "./DriveSection";
+import { EdgesSection } from "./Edges";
 import { EngineDownloadLink } from "./EngineDialog";
 import s from "./ui.module.css";
 
@@ -159,6 +160,7 @@ export function BrowserSetup({ onAudioFiles }: { onAudioFiles: AudioFilesHandler
           </button>
         </div>
       </div>
+      <EdgesSection />
     </div>
   );
 }

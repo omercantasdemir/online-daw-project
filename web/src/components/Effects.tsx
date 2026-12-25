@@ -5,6 +5,7 @@ import { DEFAULT_EFFECTS, EFFECT_PARAMS, type EffectType, type Fx, type Preset }
 import { useDaw } from "@/store";
 import { S } from "@/strings";
 import { cx } from "./cx";
+import { Knob } from "./Knob";
 import { PathField } from "./FilePicker";
 import s from "./ui.module.css";
 
@@ -30,7 +31,7 @@ export const BUILT_IN_TONES: Record<string, Fx[]> = {
 };
 
 /** Saved tones: pick one for this track, or save its chain. */
-function Tones({ trackId, hasFx }: { trackId: number; hasFx: boolean }) {
+export function Tones({ trackId, hasFx }: { trackId: number; hasFx: boolean }) {
   const { run, notify } = useDaw.getState();
   const conn = useDaw((st) => st.conn);
   const [list, setList] = useState<Preset[]>([]);
@@ -115,7 +116,10 @@ function FxCard({ trackId, index, fx, count }: { trackId: number; index: number;
   return (
     <div className={cx(s.fxCard, fx.bypass && s.fxOff)}>
       <div className={s.fxHead}>
-        <span className={s.title}>{S.fxNames[fx.type]}</span>
+        <button className={cx(s.power, !fx.bypass && s.lampLit)} onClick={() => send({ ...fx, bypass: !fx.bypass }, true)} title={S.bypass} aria-pressed={!fx.bypass}>
+          <i />
+          {S.fxNames[fx.type]}
+        </button>
         <span className={s.spacer} />
         <button className={cx(s.btn, s.small)} disabled={index === 0} onClick={() => run("fx.move", { track_id: trackId, from: index, to: index - 1 })} title={S.fxEarlier}>
           ←
@@ -123,23 +127,27 @@ function FxCard({ trackId, index, fx, count }: { trackId: number; index: number;
         <button className={cx(s.btn, s.small)} disabled={index === count - 1} onClick={() => run("fx.move", { track_id: trackId, from: index, to: index + 1 })} title={S.fxLater}>
           →
         </button>
-        <button className={cx(s.btn, s.small, !fx.bypass && s.on)} onClick={() => send({ ...fx, bypass: !fx.bypass }, true)} title={S.bypass}>
-          ⏻
-        </button>
         <button className={cx(s.btn, s.small)} onClick={() => run("fx.remove", { track_id: trackId, index })} title={S.remove}>
           ✕
         </button>
       </div>
-      {(fx.type === "cab" || fx.type === "nam") && <span className={s.muted}>{fx.media}</span>}
-      {params.map((p) => (
-        <label key={p.key} className={s.param}>
-          <span>{S.fxLabels[p.key] ?? p.key}</span>
-          <input type="range" min={p.min} max={p.max} step={p.step} value={v[p.key]} onChange={(e) => send({ ...fx, [p.key]: Number(e.target.value) } as Fx)} />
-          <span className={s.muted}>
-            {Number(v[p.key]).toFixed(p.step < 1 ? (p.step < 0.1 ? 2 : 1) : 0)} {p.unit}
-          </span>
-        </label>
-      ))}
+      {(fx.type === "cab" || fx.type === "nam") && <span className={s.fxFile} title={fx.media}>{fx.media}</span>}
+      <div className={s.fxKnobs}>
+        {params.map((p) => (
+          <Knob
+            key={p.key}
+            label={S.fxLabels[p.key] ?? p.key}
+            text={`${Number(v[p.key]).toFixed(p.step < 1 ? (p.step < 0.1 ? 2 : 1) : 0)}${p.unit ? ` ${p.unit}` : ""}`}
+            value={v[p.key]}
+            min={p.min}
+            max={p.max}
+            step={p.step}
+            home={(DEFAULT_EFFECTS[fx.type] as unknown as Record<string, number>)[p.key]}
+            log={p.unit === "Hz" || p.unit === "ms"}
+            onChange={(x) => send({ ...fx, [p.key]: x } as Fx)}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -176,7 +184,7 @@ export function Effects() {
       {t.fx.map((fx, i) => (
         <FxCard key={`${i}-${fx.type}`} trackId={t.id} index={i} fx={fx} count={t.fx.length} />
       ))}
-      <div className={s.section} style={{ width: 230 }}>
+      <div className={cx(s.section, s.fxSide)}>
         <span className={s.title}>{t.name}</span>
         <select
           className={s.select}
