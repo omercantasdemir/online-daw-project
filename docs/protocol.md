@@ -68,9 +68,15 @@ Every request has an `id` (number, unique per connection) and a `cmd`. The engin
 | `drive.status` | – | `{client, signed_in, busy, linked, config_dir}` |
 | `drive.login` | – | `{started: "login"}`; opens Google's sign-in page in the default browser |
 | `drive.logout` | – | the new `drive.status` |
-| `drive.push` | – | `{started: "push"}`; saves, then uploads the open project |
+| `drive.push` | `replace` (optional) | `{started: "push"}`; saves, then uploads the open project. When Drive's copy was saved from somewhere else since the last push / pull it fails with "changed on Drive…" unless `replace` |
 | `drive.list` | – | `{started: "list"}` |
 | `drive.pull` | `id` (from the list), `path`, `replace` (optional, to overwrite a project folder) | `{started: "pull"}` |
+
+| `transfer.begin` | `project` (whole object), `path` (where it went last time, optional) | `{path, missing: [media…], kept_both, chunk}`: a project arriving from the browser. Without a usable `path` it gets a new folder in "DAW Projects" in your home folder; when the copy at `path` changed too, a folder next to it (`kept_both`) |
+| `transfer.media` | `media`, `offset`, `data` (base64, at most `chunk` bytes), `last` | – ; each missing file in order; checked against its name (a content hash) with `last` |
+| `transfer.finish` | – | `{path}`; writes and opens the project |
+| `transfer.out` | – | `{path, project, media}`; saves the open project, to take it into the browser |
+| `transfer.read` | `media`, `offset` | `{data (base64), size}`: the next piece of one of its files |
 
 Faders (`track.set` with `volume_db` / `pan`, `master.set`) apply at once and aren't undoable; everything else
 that changes the project is one undo step.
@@ -148,6 +154,15 @@ event. For drags, draw the preview locally and send one `clip.move` on drop.
 Peaks: `peaks` is a flat array of `[min, max]` pairs per channel, interleaved by channel
 (`[ch0min, ch0max, ch1min, ch1max, …]` for each block of `frames_per_peak` frames), values −1…1. The UI asks
 for coarser peaks when zoomed out (e.g. 4096 frames per peak) and finer ones when zoomed in (e.g. 256).
+
+## Browser mode
+
+Without an engine the web UI answers the same commands itself (`web/src/engine/browser.ts`, on the `wasm/` core) with
+these differences: `path` is a project's id in the browser's storage; `project.new` takes `name`; `project.delete`
+`{path}`; `render.bounce` takes `format` (`pcm16` / `pcm24` / `f32`) and downloads a WAV; `drive.client` `{client_id}`
+stores the Google OAuth web client id; `drive.pull` without `id` takes the open project's own folder; files come from
+the page (`onAudioFiles`, `addMediaFile`) instead of paths; a `drive_status` event carries upload / download progress.
+Devices, recording, monitoring and MP3 answer "… needs the engine on this computer".
 
 ## Mocking
 

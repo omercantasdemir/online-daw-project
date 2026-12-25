@@ -44,6 +44,34 @@ pub fn command(h: &mut dyn Host, cmd: &str, a: &Value) -> Option<Result<Value>> 
 
 fn run(h: &mut dyn Host, cmd: &str, a: &Value) -> Result<Option<Value>> {
     Ok(Some(match cmd {
+        "project.set" => {
+            let name = opt(a, "name", str_)?;
+            let tempo = opt(a, "tempo_bpm", f32_)?;
+            let sig = a.get("time_signature").and_then(Value::as_array).map(|v| {
+                [
+                    v.first().and_then(Value::as_u64).unwrap_or(4) as u32,
+                    v.get(1).and_then(Value::as_u64).unwrap_or(4) as u32,
+                ]
+            });
+            let offset = a.get("record_offset_frames").and_then(Value::as_i64);
+            ed(h, |p| {
+                if let Some(n) = name {
+                    p.name = n;
+                }
+                if let Some(t) = tempo {
+                    p.tempo_bpm = t as f64;
+                }
+                if let Some(s) = sig {
+                    p.time_signature = s;
+                }
+                if let Some(o) = offset {
+                    p.record_offset_frames = o;
+                }
+                Ok(())
+            })?;
+            Value::Null
+        }
+
         "track.add" => {
             let name = opt(a, "name", str_)?.unwrap_or_else(|| "Track".into());
             let input = opt(a, "input", u32_)?.map(|c| c as u16);

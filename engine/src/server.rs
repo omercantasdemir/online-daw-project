@@ -165,6 +165,8 @@ struct State {
     last_status: String,
     last_push: Instant,
     page: SharedPage,
+    /// A project arriving from the browser (transfer.begin … transfer.finish).
+    incoming: Option<crate::transfer::Incoming>,
     /// A Google Drive job running in the background: (what, its answer).
     drive_job: Option<(
         String,
@@ -216,6 +218,7 @@ impl State {
             last_status: String::new(),
             last_push: Instant::now(),
             page,
+            incoming: None,
             drive_job: None,
         }
     }
@@ -389,6 +392,31 @@ impl State {
         });
         self.drive_job = Some((op.to_string(), rx));
         Ok(json!({"started": op}))
+    }
+
+    /// Quitting: a project that's already on Drive is saved there once more if it changed. Waits
+    /// for it, but not for long (it isn't lost, just not on Drive yet).
+    fn backup_on_quit(&mut self, dir: &Path) {
+        if self.drive_job.is_some() || !crate::drive::needs_backup(dir) {
+            return;
+        }
+        let d = crate::drive::Drive::new(&self.cfg_dir, crate::drive::Endpoints::default());
+        if !d.signed_in() {
+            return;
+        }
+        let dir = dir.to_path_buf();
+        println!("Saving {} to Google Drive…", dir.display());
+        let job = self.drive_job("push", move |d| {
+            d.push(&dir, false)?;
+            Ok(Value::Null)
+        });
+        if let (Ok(_), Some((_, rx))) = (job, self.drive_job.take()) {
+            match rx.recv_timeout(Duration::from_secs(120)) {
+                Ok(Err(e)) => eprintln!("Google Drive backup: {e}"),
+                Err(_) => eprintln!("Google Drive backup: took too long"),
+                Ok(Ok(_)) => {}
+            }
+        }
     }
 
     fn drive_status(&self) -> Value {
@@ -620,34 +648,6 @@ impl State {
                 Value::Null
             }
             "project.recent" => read_json(&self.cfg_dir.join("recent.json")),
-            "project.set" => {
-                let name = opt(a, "name", str_)?;
-                let tempo = opt(a, "tempo_bpm", f32_)?;
-                let sig = a.get("time_signature").and_then(Value::as_array).map(|v| {
-                    [
-                        v.first().and_then(Value::as_u64).unwrap_or(4) as u32,
-                        v.get(1).and_then(Value::as_u64).unwrap_or(4) as u32,
-                    ]
-                });
-                let offset = a.get("record_offset_frames").and_then(Value::as_i64);
-                self.eng()?.edit(|p| {
-                    if let Some(n) = name {
-                        p.name = n;
-                    }
-                    if let Some(t) = tempo {
-                        p.tempo_bpm = t as f64;
-                    }
-                    if let Some(s) = sig {
-                        p.time_signature = s;
-                    }
-                    if let Some(o) = offset {
-                        p.record_offset_frames = o;
-                    }
-                    Ok(())
-                })?;
-                Value::Null
-            }
-
             "transport.play" => {
                 self.eng()?.play();
                 Value::Null
@@ -744,6 +744,63 @@ impl State {
                 let hidden = opt(a, "hidden", bool_)?.unwrap_or(false);
                 serde_json::to_value(crate::fs::list(&dir, &exts, hidden)?)?
             }
+            // A project moving between the browser and this computer.
+            "transfer.begin" => {
+                let project: crate::project::Project =
+                    serde_json::from_value(a.get("project").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| anyhow!("project: {e}"))?;
+                if let Some(e) = self.engine.as_mut() {
+                    e.save_now();
+                }
+                let link = opt(a, "path", str_)?.map(PathBuf::from);
+                let base = crate::fs::home().join(crate::drive::ROOT_FOLDER);
+                let i = crate::transfer::Incoming::begin(project, link.as_deref(), &base)?;
+                let r = json!({"path": i.dir, "missing": i.missing, "kept_both": i.kept_both, "chunk": crate::transfer::CHUNK});
+                self.incoming = Some(i);
+                r
+            }
+            "transfer.media" => {
+                let data = ws::base64_decode(&str_(a, "data")?)
+                    .ok_or_else(|| anyhow!("`data` isn't base64"))?;
+                let last = opt(a, "last", bool_)?.unwrap_or(false);
+                self.incoming
+                    .as_mut()
+                    .ok_or_else(|| anyhow!("transfer.begin first"))?
+                    .media(&str_(a, "media")?, u64_(a, "offset")?, &data, last)?;
+                Value::Null
+            }
+            "transfer.finish" => {
+                let i = self
+                    .incoming
+                    .take()
+                    .ok_or_else(|| anyhow!("transfer.begin first"))?;
+                if self.dir.as_deref() == Some(i.dir.as_path()) {
+                    self.close(); // or its next save would put the old version back
+                }
+                let dir = i.finish()?;
+                self.open(&dir, 48_000)?;
+                json!({"path": dir})
+            }
+            "transfer.out" => {
+                let dir = self
+                    .dir
+                    .clone()
+                    .ok_or_else(|| anyhow!("open a project first"))?;
+                let e = self.eng()?;
+                e.save_now();
+                let p = e.project().clone();
+                crate::transfer::mark(&dir, &p)?;
+                json!({"path": dir, "media": p.media_names(), "project": p})
+            }
+            "transfer.read" => {
+                let dir = self
+                    .dir
+                    .clone()
+                    .ok_or_else(|| anyhow!("open a project first"))?;
+                let (data, size) =
+                    crate::transfer::read_piece(&dir, &str_(a, "media")?, u64_(a, "offset")?)?;
+                json!({"data": ws::base64(&data), "size": size})
+            }
             "drive.status" => self.drive_status(),
             "drive.login" => self.drive_job("login", |d| {
                 d.client()?;
@@ -760,9 +817,10 @@ impl State {
                     .dir
                     .clone()
                     .ok_or_else(|| anyhow!("open a project first"))?;
+                let replace = opt(a, "replace", bool_)?.unwrap_or(false);
                 self.eng()?.save_now();
                 self.drive_job("push", move |d| {
-                    let (uploaded, already) = d.push(&dir)?;
+                    let (uploaded, already) = d.push(&dir, replace)?;
                     Ok(json!({"uploaded": uploaded, "already_there": already}))
                 })?
             }
@@ -924,7 +982,11 @@ pub fn serve_on(
     }
     loop {
         if stop.as_ref().is_some_and(|s| s.try_recv().is_ok()) {
+            let dir = st.dir.clone();
             st.close();
+            if let Some(d) = dir {
+                st.backup_on_quit(&d);
+            }
             return Ok(());
         }
         let deadline = Instant::now() + Duration::from_millis(20);
@@ -1206,8 +1268,32 @@ mod tests {
         );
         assert_eq!(d["status"]["busy"], Value::Null);
 
+        // The open project out to a browser, changed there, and back into the same folder.
+        let r = c.call("transfer.out", json!({}), &mut ev);
+        assert_eq!(r["ok"], true, "{r}");
+        let mut out = r["result"]["project"].clone();
+        out["tempo_bpm"] = json!(77.0);
+        let r = c.call(
+            "transfer.begin",
+            json!({"project": out, "path": dir}),
+            &mut ev,
+        );
+        assert_eq!(r["result"]["path"], json!(dir), "{r}");
+        assert_eq!(r["result"]["missing"], json!([]));
+        assert_eq!(r["result"]["kept_both"], false);
+        let r = c.call(
+            "transfer.media",
+            json!({"media": "x.wav", "offset": 0, "data": "AAAA"}),
+            &mut ev,
+        );
+        assert_eq!(r["ok"], false, "not asked for");
+        let r = c.call("transfer.finish", json!({}), &mut ev);
+        assert_eq!(r["ok"], true, "{r}");
+        c.wait_event(&ev, "project", |m| m["project"]["tempo_bpm"] == 77.0);
+
         stop_tx.send(()).unwrap();
         server.join().unwrap();
+        assert_eq!(Project::load(&dir).unwrap().tempo_bpm, 77.0);
         assert!(Project::load(&dir).unwrap().tracks[0].drums.len() == 1);
         std::fs::remove_dir_all(&root).unwrap();
     }

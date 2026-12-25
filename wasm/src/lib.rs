@@ -12,7 +12,7 @@ use daw_engine::edit::History;
 use daw_engine::fx::FxParams;
 use daw_engine::media::{AudioBuffer, MediaPool, content_name_bytes, peaks, resample};
 use daw_engine::nam::ModelSpec;
-use daw_engine::project::{Clip, Fx, Project};
+use daw_engine::project::{Clip, Fx, Project, Range};
 use daw_engine::renderer::{Command, ControlEnds, Renderer};
 use daw_engine::session::Session;
 use serde_json::{Value, json};
@@ -32,9 +32,6 @@ pub struct Studio {
     kit: Kit,
     renderer: Option<(Renderer, ControlEnds)>,
     rev: u64,
-    /// Settings the renderer gets again whenever it's rebuilt.
-    metronome: bool,
-    looping: (Option<(u64, u64)>, bool),
     position: u64,
 }
 
@@ -69,12 +66,19 @@ impl Studio {
                 let (r, ends) = Renderer::new(s, 1);
                 self.renderer = Some((r, ends));
                 self.send(Command::Locate(self.position));
-                self.send(Command::SetMetronome(self.metronome));
-                let (range, enabled) = self.looping;
-                self.send(Command::SetLoop { range, enabled });
             }
         }
         Ok(())
+    }
+
+    /// Hands waiting commands to the renderer now. While stopped nothing calls `render`, so
+    /// without this they'd pile up (the queue is finite) and `status` would lag behind.
+    fn pump(&mut self) {
+        if let Some((r, ends)) = &mut self.renderer {
+            r.process(&[], 0, &mut [], 2);
+            while ends.retired.pop().is_ok() {}
+            self.position = ends.shared.position.load(Relaxed);
+        }
     }
 
     fn transport(&mut self, cmd: &str, a: &Value) -> Result<Option<Value>> {
@@ -94,22 +98,26 @@ impl Studio {
                 Value::Null
             }
             "transport.metronome" => {
-                self.metronome = api::bool_(a, "on")?;
-                self.send(Command::SetMetronome(self.metronome));
+                let on = api::bool_(a, "on")?;
+                self.project.metronome = on;
+                self.send(Command::SetMetronome(on));
+                self.rev += 1;
                 Value::Null
             }
             "transport.loop" => {
-                let enabled = api::opt(a, "enabled", api::bool_)?.unwrap_or(true);
                 let range = match (
                     api::opt(a, "start", api::u64_)?,
                     api::opt(a, "end", api::u64_)?,
                 ) {
                     (Some(s), Some(e)) if e > s => Some((s, e)),
-                    (None, None) => self.looping.0,
-                    _ => bail!("the loop needs start < end"),
+                    (None, None) => None,
+                    _ => bail!("loop needs start < end"),
                 };
-                self.looping = (range, enabled);
+                let enabled = api::opt(a, "enabled", api::bool_)?.unwrap_or(range.is_some());
+                self.project.loop_range = range.map(|(start, end)| Range { start, end });
+                self.project.loop_enabled = enabled;
                 self.send(Command::SetLoop { range, enabled });
+                self.rev += 1;
                 Value::Null
             }
             "transport.record" => bail!("recording needs the engine on this computer"),
@@ -152,13 +160,16 @@ impl Studio {
         } else {
             serde_json::from_str(args_json)?
         };
-        if let Some(v) = self.transport(cmd, &a)? {
-            return Ok(v);
-        }
-        match api::command(self, cmd, &a) {
-            Some(r) => r,
-            None => bail!("`{cmd}` needs the engine on this computer"),
-        }
+        let r = match self.transport(cmd, &a) {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => match api::command(self, cmd, &a) {
+                Some(r) => r,
+                None => bail!("`{cmd}` needs the engine on this computer"),
+            },
+            Err(e) => Err(e),
+        };
+        self.pump();
+        r
     }
 }
 
@@ -289,8 +300,6 @@ impl Studio {
             kit,
             renderer: None,
             rev: 0,
-            metronome: false,
-            looping: (None, false),
             position: 0,
         };
         s.resync().map_err(js)?;
@@ -466,13 +475,19 @@ impl Studio {
         }
     }
 
-    /// `{position, playing}` as JSON.
+    /// `{position, playing, can_undo, can_redo}` as JSON.
     pub fn status(&self) -> String {
         let playing = self
             .renderer
             .as_ref()
             .is_some_and(|(_, e)| e.shared.playing.load(Relaxed));
-        json!({"position": self.position, "playing": playing}).to_string()
+        json!({
+            "position": self.position,
+            "playing": playing,
+            "can_undo": self.history.can_undo(),
+            "can_redo": self.history.can_redo(),
+        })
+        .to_string()
     }
 
     /// Peak levels since the last call: `{master: [l, r], tracks: [...]}`.
@@ -567,8 +582,61 @@ mod tests {
         assert_eq!(st["playing"], true);
         assert!(st["position"].as_u64().unwrap() >= 4800);
 
+        // stopping, the loop and the click take hold without a render call, and survive an edit
+        cmd(&mut s, "transport.stop", json!({}));
+        let st: Value = serde_json::from_str(&s.status()).unwrap();
+        assert_eq!(
+            (&st["playing"], &st["can_undo"]),
+            (&json!(false), &json!(true))
+        );
+        cmd(
+            &mut s,
+            "transport.loop",
+            json!({"start": 1000, "end": 9000}),
+        );
+        cmd(&mut s, "transport.metronome", json!({"on": true}));
+        cmd(&mut s, "project.set", json!({"tempo_bpm": 90.0}));
+        assert!(s.project.loop_enabled && s.project.metronome);
+        assert_eq!(
+            s.project.loop_range,
+            Some(Range {
+                start: 1000,
+                end: 9000
+            })
+        );
+        cmd(&mut s, "transport.locate", json!({"frame": 8000}));
+        cmd(&mut s, "transport.play", json!({}));
+        s.render(&mut vec![0.0f32; 2 * 2000]);
+        let st: Value = serde_json::from_str(&s.status()).unwrap();
+        assert_eq!(st["position"], 2000, "wrapped at the loop's end");
+        cmd(&mut s, "transport.stop", json!({}));
+        for i in 0..5000 {
+            // far more than the command queue holds, with nothing playing
+            let v = -((i % 60) as f32);
+            cmd(
+                &mut s,
+                "track.set",
+                json!({"track_id": r["track_id"], "volume_db": v}),
+            );
+        }
+
+        // deleting the clip and undoing it asks for its media again
+        cmd(&mut s, "clip.delete", json!({"clip_id": r["clip_id"]}));
+        assert_eq!(s.missing(), "[]");
+        cmd(&mut s, "edit.undo", json!({}));
+        assert!(s.missing().contains(&media));
+        let wav = {
+            let planar44: Vec<f32> = planar.clone();
+            let mut tmp = Studio::create("t", 48_000).unwrap();
+            tmp.import_audio("riff.wav", 44_100, 2, &planar44, -1, 0)
+                .unwrap();
+            tmp.media_wav(&media).unwrap()
+        };
+        s.load_media(&media, &wav).unwrap();
+        assert_eq!(s.missing(), "[]");
+
         // store → reopen: the same project and media, nothing missing after loading
-        let wav = s.media_wav(&media).unwrap();
+        assert_eq!(s.media_wav(&media).unwrap(), wav);
         let mut again = Studio::new(&s.project_json()).unwrap();
         assert!(again.missing().contains(&media));
         again.load_media(&media, &wav).unwrap();

@@ -25,6 +25,22 @@ pub const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 pub const ROOT_FOLDER: &str = "DAW Projects";
 const FOLDER: &str = "application/vnd.google-apps.folder";
 const LINK_FILE: &str = ".drive.json";
+/// Why a push stopped (the web UI recognises the start of it and offers both ways out).
+pub const CHANGED_ON_DRIVE: &str =
+    "changed on Drive: this project was saved there from somewhere else since your last sync";
+
+/// The project was pushed or pulled before and has been saved again since.
+pub fn needs_backup(dir: &Path) -> bool {
+    let when = |f: &str| {
+        std::fs::metadata(dir.join(f))
+            .and_then(|m| m.modified())
+            .ok()
+    };
+    match (when(PROJECT_FILE), when(LINK_FILE)) {
+        (Some(p), Some(l)) => p > l,
+        _ => false,
+    }
+}
 
 /// Where the Google endpoints are (replaced by a local stand-in in tests).
 #[derive(Debug, Clone)]
@@ -547,8 +563,31 @@ impl Drive {
         self.folder("root", ROOT_FOLDER)
     }
 
+    /// Drive's checksum of a file's current content (None when it's gone).
+    fn checksum(&mut self, id: &str) -> Result<Option<String>> {
+        let auth = self.auth()?;
+        let r = self
+            .agent
+            .get(format!("{}/files/{id}", self.ep.api))
+            .header("Authorization", &auth)
+            .query("fields", "md5Checksum,trashed")
+            .call()?;
+        if r.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        let v: Value = check(r, "file details")?.body_mut().read_json()?;
+        if v.get("trashed").and_then(Value::as_bool) == Some(true) {
+            return Ok(None);
+        }
+        Ok(v.get("md5Checksum")
+            .and_then(Value::as_str)
+            .map(str::to_string))
+    }
+
     /// Uploads a project. Returns (media files uploaded, media files already there).
-    pub fn push(&mut self, dir: &Path) -> Result<(usize, usize)> {
+    /// Refuses when the copy on Drive was changed elsewhere since the last push or pull, unless
+    /// `replace` (Drive's version history keeps the other one either way).
+    pub fn push(&mut self, dir: &Path, replace: bool) -> Result<(usize, usize)> {
         let p = Project::load(dir)?;
         let root = self.root()?;
         let link: Value = std::fs::read_to_string(dir.join(LINK_FILE))
@@ -559,6 +598,12 @@ impl Drive {
             Some(f) => f.to_string(),
             None => self.folder(&root, &p.name)?,
         };
+        let known = |k: &str| link.get(k).and_then(Value::as_str);
+        if let (Some(id), Some(md5), false) = (known("project_file"), known("md5"), replace) {
+            if self.checksum(id)?.is_some_and(|now| now != md5) {
+                bail!("{CHANGED_ON_DRIVE}");
+            }
+        }
         let media_folder = self.folder(&folder, MEDIA_DIR)?;
         let have: std::collections::HashSet<String> = self
             .children(&media_folder, None, Some(false))?
@@ -594,9 +639,10 @@ impl Drive {
             "application/json",
             &text,
         )?;
+        let md5 = self.checksum(&id)?;
         std::fs::write(
             dir.join(LINK_FILE),
-            json!({"folder": folder, "project_file": id}).to_string(),
+            json!({"folder": folder, "project_file": id, "md5": md5}).to_string(),
         )?;
         Ok((up, skip))
     }
@@ -646,9 +692,10 @@ impl Drive {
         let tmp = dest.join(format!("{PROJECT_FILE}.tmp"));
         std::fs::write(&tmp, &text)?;
         std::fs::rename(&tmp, dest.join(PROJECT_FILE))?;
+        let md5 = self.checksum(&pf.0)?;
         std::fs::write(
             dest.join(LINK_FILE),
-            json!({"folder": folder, "project_file": pf.0}).to_string(),
+            json!({"folder": folder, "project_file": pf.0, "md5": md5}).to_string(),
         )?;
         Ok(got)
     }
@@ -829,7 +876,11 @@ mod tests {
                         }
                         ("GET", p) if p.starts_with("/api/files/") => {
                             let id = p.trim_start_matches("/api/files/");
-                            let data = f.files.get(id).map(|e| e.3.clone()).unwrap_or_default();
+                            let mut data = f.files.get(id).map(|e| e.3.clone()).unwrap_or_default();
+                            if q.contains_key("fields") {
+                                let sum = crate::media::content_name_bytes(&data, "x");
+                                data = json!({"md5Checksum": sum}).to_string().into_bytes();
+                            }
                             let _ = write!(
                                 s,
                                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -903,11 +954,11 @@ mod tests {
         });
         p.save(&song).unwrap();
 
-        assert_eq!(d.push(&song).unwrap(), (1, 0));
+        assert_eq!(d.push(&song, false).unwrap(), (1, 0));
         p.name = "Song".into();
         p.tempo_bpm = 99.0;
         p.save(&song).unwrap();
-        assert_eq!(d.push(&song).unwrap(), (0, 1), "media goes up once");
+        assert_eq!(d.push(&song, false).unwrap(), (0, 1), "media goes up once");
         {
             let f = fake.lock().unwrap();
             let pj = f.files.values().find(|e| e.0 == PROJECT_FILE).unwrap();
@@ -924,6 +975,17 @@ mod tests {
             std::fs::read(dest.join(MEDIA_DIR).join("abc.wav")).unwrap(),
             b"RIFFfake"
         );
+
+        // Saved from the other copy meanwhile: this one doesn't push over it by itself.
+        assert!(!needs_backup(&dest));
+        let mut q = Project::load(&dest).unwrap();
+        q.tempo_bpm = 60.0;
+        q.save(&dest).unwrap();
+        d.push(&dest, false).unwrap();
+        let e = d.push(&song, false).unwrap_err().to_string();
+        assert!(e.starts_with("changed on Drive"), "{e}");
+        d.push(&song, true).unwrap();
+        d.push(&song, false).unwrap();
         d.sign_out().unwrap();
         assert!(!d.signed_in());
         std::fs::remove_dir_all(&tmp).unwrap();

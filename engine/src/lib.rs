@@ -38,6 +38,8 @@ pub mod renderer;
 pub mod server;
 pub mod session;
 #[cfg(feature = "native")]
+pub mod transfer;
+#[cfg(feature = "native")]
 pub mod tray;
 #[cfg(feature = "native")]
 pub mod ws;

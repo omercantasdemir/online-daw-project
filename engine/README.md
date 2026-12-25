@@ -4,6 +4,12 @@ The local audio engine, in Rust. It owns the audio interface, the project folder
 will drive it over a local WebSocket (see [../docs/protocol.md](../docs/protocol.md)). Until that exists, the
 `daw-engine` command line covers the same path.
 
+## Download
+
+[Releases](https://github.com/omercantasdemir/online-daw-project/releases/latest) has a build for Windows, macOS and
+Linux. They aren't signed, so Windows shows a warning (More info → Run anyway) and macOS wants a right-click → Open.
+On Windows, double-click it: it sits in the tray and opens the page with the pairing code.
+
 ## Build
 
 ```bash
@@ -67,6 +73,7 @@ Pick devices with `--in <id>` / `--out <id>` (ids from `devices`), a host with `
 | `drums` | Built-in synth kit, step patterns compiled into timed hits |
 | `calib` | Round-trip latency from chirps through a loopback cable |
 | `server` / `ws` | WebSocket API for the web UI (pairing, origin check, commands, 20 Hz events) |
+| `transfer` | Projects to and from the browser, over the paired connection |
 | `drive` | Google Drive sync (OAuth with PKCE, resumable uploads, `drive.file` scope) |
 
 Rules the audio thread keeps: no allocation, no locks, no freeing. Edits build a new session on the control thread
@@ -78,5 +85,5 @@ make up for the interface's round-trip latency (measured calibration comes later
 
 ## Not built yet
 
-A tray icon (the engine has a local page with the pairing code instead, `serve --open`). Open questions are
-marked `QUESTION:` in the code.
+A tray icon on macOS and Linux (there the engine has a local page with the pairing code instead, `serve --open`). Open
+questions are marked `QUESTION:` in the code.

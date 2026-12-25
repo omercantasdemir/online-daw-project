@@ -89,6 +89,33 @@ pub fn base64(data: &[u8]) -> String {
     s
 }
 
+/// Standard base64 back to bytes (None for anything malformed).
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim_end_matches('=').as_bytes();
+    if s.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for &c in s {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6 | v as u32) & 0xff_ffff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
 pub fn accept_key(key: &str) -> String {
     base64(&sha1(format!("{key}{GUID}").as_bytes()))
 }
@@ -490,5 +517,15 @@ mod tests {
         let (stream, _) = l.accept().unwrap();
         assert!(accept(stream, "/ws", |o| o.is_none()).is_err());
         assert!(t.join().unwrap().starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn base64_round_trip() {
+        for n in 0..50usize {
+            let d: Vec<u8> = (0..n).map(|i| (i * 37 + 200) as u8).collect();
+            assert_eq!(base64_decode(&base64(&d)).unwrap(), d);
+        }
+        assert!(base64_decode("A").is_none());
+        assert!(base64_decode("AA*A").is_none());
     }
 }

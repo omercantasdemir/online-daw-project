@@ -573,7 +573,7 @@ fn main() -> Result<()> {
                     println!("Signed out.");
                 }
                 DriveCmd::Push { dir } => {
-                    let (up, have) = d.push(&dir)?;
+                    let (up, have) = d.push(&dir, false)?;
                     println!("Pushed: {up} media file(s) uploaded, {have} already there.");
                 }
                 DriveCmd::List => {
