@@ -2,92 +2,125 @@ name: engine
 
 on:
   push:
+    branches: [main]
     paths: ["engine/**", "wasm/**", ".github/workflows/engine.yml"]
   pull_request:
     paths: ["engine/**", "wasm/**", ".github/workflows/engine.yml"]
+  workflow_dispatch:
+
+# A newer push makes the older run pointless.
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+
+# The Rust version is fixed, so a new Rust release (new clippy lints come with it) never turns a
+# build red by itself. Raise it on purpose, here and in web.yml and release.yml.
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  # First and quickest: a plain mistake stops here instead of failing on every system.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
+          targets: wasm32-unknown-unknown
           components: clippy
       - name: ALSA headers
-        if: runner.os == 'Linux'
         # an unrelated broken repo on the runner must not stop the ALSA install
         run: (sudo apt-get update || true) && sudo apt-get install -y libasound2-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            engine
+            wasm
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: The audio core alone (what the browser build uses)
+        run: cargo clippy --locked --no-default-features --lib --tests -- -D warnings
+      - name: The browser build of the core
+        working-directory: wasm
+        run: |
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daw-engine-Linux
+          path: engine/target/release/daw-engine
+          if-no-files-found: error
+
+  desktop:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: Windows, file: daw-engine.exe }
+          # Intel on purpose: GitHub is short of Apple silicon machines, and jobs for them are
+          # cancelled after 15 minutes without ever starting.
+          - { os: macos-15-intel, name: macOS, file: daw-engine }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - name: The audio core alone (what the browser build uses)
-        run: cargo clippy --locked --no-default-features --lib --tests -- -D warnings
       - run: cargo build --locked --release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: daw-engine-${{ runner.os }}
-          path: |
-            engine/target/release/daw-engine
-            engine/target/release/daw-engine.exe
-          if-no-files-found: ignore
-
-  wasm:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: wasm
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: wasm
-      - run: cargo test --locked
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
-      - name: Build for the browser (the same script Vercel runs)
-        run: bash ../web/scripts/build-wasm.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: daw-wasm
-          path: web/public/wasm
+          name: daw-engine-${{ matrix.name }}
+          path: engine/target/release/${{ matrix.file }}
+          if-no-files-found: error
 
   asio:
-    # Windows build with the ASIO backend. cpal's build script fetches Steinberg's ASIO SDK at build
-    # time (it can't be committed); bindgen needs LLVM, which the runner has.
+    # Windows build with the ASIO backend. It needs Steinberg's ASIO SDK at build time (it can't be
+    # committed); bindgen needs LLVM, which the runner has.
+    needs: linux
     runs-on: windows-latest
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: engine
     env:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.101.0
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine
           key: asio
+      # Kept between runs, so Steinberg's site being down doesn't fail the build.
+      - uses: actions/cache@v6
+        id: sdk
+        with:
+          path: ~/asiosdk.zip
+          key: asiosdk-1
+      - name: Download the ASIO SDK
+        if: steps.sdk.outputs.cache-hit != 'true'
+        shell: bash
+        run: curl -L --fail --retry 5 --retry-all-errors -o ~/asiosdk.zip https://www.steinberg.net/asiosdk
       # asio-sys can download the SDK itself, but it unzips with PowerShell's Expand-Archive, which
-      # fails on the runner's PowerShell 7. Fetch and unzip it here and point CPAL_ASIO_DIR at it.
+      # fails on the runner's PowerShell 7. Unzip it here and point CPAL_ASIO_DIR at it.
       - name: ASIO SDK
         shell: bash
         run: |
-          curl -L --fail --retry 3 -o "$RUNNER_TEMP/asiosdk.zip" https://www.steinberg.net/asiosdk
-          python -m zipfile -e "$RUNNER_TEMP/asiosdk.zip" "$RUNNER_TEMP/asiosdk"
+          python -m zipfile -e "$(cygpath -w ~/asiosdk.zip)" "$RUNNER_TEMP/asiosdk"
           dir=$(find "$RUNNER_TEMP/asiosdk" -maxdepth 2 -type d -path "*/common" -printf '%h\n' | head -1)
           test -n "$dir" && test -f "$dir/host/pc/asiolist.cpp"
           echo "CPAL_ASIO_DIR=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
@@ -96,7 +129,8 @@ jobs:
           # bindgen only parses the headers; the runner's clang is older than the STL in VS 18 expects.
           echo "BINDGEN_EXTRA_CLANG_ARGS=-I$(cygpath -m "$dir") -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" >> "$GITHUB_ENV"
       - run: cargo build --locked --release --features asio
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: daw-engine-Windows-ASIO
           path: engine/target/release/daw-engine.exe
+          if-no-files-found: error

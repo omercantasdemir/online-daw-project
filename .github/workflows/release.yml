@@ -1,22 +1,28 @@
 name: release
 
 # A version tag (v0.2.0) builds the engine for every system and publishes it under Releases, where the
-# web UI's "Download the engine" points. The ASIO build isn't part of it (Steinberg's SDK has its own
-# licence terms): it stays an artifact of the `engine` workflow.
+# web UI's "Download the engine" points. Started by hand ("Run workflow") it only builds, as a trial.
+# The ASIO build isn't part of it (Steinberg's SDK has its own licence terms): it stays an artifact of
+# the `engine` workflow.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+env:
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
       - name: The release page (kept as it is when it was made on GitHub's own page)
-        run: gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Engine $GITHUB_REF_NAME" --generate-notes
+        if: github.ref_type == 'tag'
+        run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Engine $TAG" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -27,21 +33,39 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, file: daw-engine.exe, name: daw-engine-windows-x64.exe }
-          - { os: macos-latest, file: daw-engine, name: daw-engine-macos-arm64 }
-          - { os: ubuntu-22.04, file: daw-engine, name: daw-engine-linux-x64 }
+          - { os: windows-latest, name: daw-engine-windows-x64.exe }
+          - { os: macos-15-intel, name: daw-engine-macos } # Intel machine, see engine.yml
+          - { os: ubuntu-22.04, name: daw-engine-linux-x64 }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
+        working-directory: engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || '' }}
       - name: ALSA headers
         if: runner.os == 'Linux'
         run: (sudo apt-get update || true) && sudo apt-get install -y libasound2-dev
       - run: cargo build --locked --release
-        working-directory: engine
-      - run: cp "engine/target/release/${{ matrix.file }}" "${{ matrix.name }}" && gh release upload "$GITHUB_REF_NAME" "${{ matrix.name }}" --clobber
+      - name: Apple silicon too, in one file with the Intel build
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --locked --release --target aarch64-apple-darwin
+          lipo -create -output both target/release/daw-engine target/aarch64-apple-darwin/release/daw-engine
+          mv both target/release/daw-engine
+          lipo -info target/release/daw-engine
+      - run: cp "target/release/daw-engine${{ runner.os == 'Windows' && '.exe' || '' }}" "$RUNNER_TEMP/${{ matrix.name }}"
+      - if: github.ref_type == 'tag'
+        run: gh release upload "$TAG" "$RUNNER_TEMP/${{ matrix.name }}" --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
+      - if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/${{ matrix.name }}
+          if-no-files-found: error
