@@ -12,8 +12,18 @@ permissions:
   contents: write
 
 jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Engine $GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Each system adds its own file when it's done, so a slow runner doesn't hold up the others.
   build:
+    needs: release
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { os: windows-latest, file: daw-engine.exe, name: daw-engine-windows-x64.exe }
@@ -31,20 +41,6 @@ jobs:
         run: (sudo apt-get update || true) && sudo apt-get install -y libasound2-dev
       - run: cargo build --locked --release
         working-directory: engine
-      - run: mkdir -p dist && cp "engine/target/release/${{ matrix.file }}" "dist/${{ matrix.name }}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.name }}
-          path: dist/
-
-  publish:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Engine $GITHUB_REF_NAME" --generate-notes
+      - run: cp "engine/target/release/${{ matrix.file }}" "${{ matrix.name }}" && gh release upload "$GITHUB_REF_NAME" "${{ matrix.name }}" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
