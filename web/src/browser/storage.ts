@@ -453,6 +453,26 @@ export class OpfsStore {
     }
   }
 
+  /** Deletes media files not in `keep` (after a project is deleted). Returns how many went. */
+  async removeMediaExcept(keep: ReadonlySet<string>): Promise<number> {
+    const context = "clean up media";
+    let dir: OpfsDir;
+    try {
+      dir = await this.root.getDirectoryHandle(MEDIA_DIR, { create: false });
+    } catch (err) {
+      if (isNotFoundError(err)) return 0;
+      throw mapError(err, context);
+    }
+    try {
+      const names: string[] = [];
+      for await (const [name, handle] of dir.entries()) if (handle.kind === "file" && !keep.has(name)) names.push(name);
+      for (const n of names) await dir.removeEntry(n);
+      return names.length;
+    } catch (err) {
+      throw mapError(err, context);
+    }
+  }
+
   /** Returns browser storage usage and quota estimates, defaulting missing values to 0. */
   async usage(): Promise<StorageUsage> {
     if (!this.storage || typeof this.storage.estimate !== "function") {

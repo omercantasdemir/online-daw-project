@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { demoProject } from "@/engine/mock";
 import type { Clip } from "@/engine/protocol";
-import { RULER, dragFade, dragTrim, hitTest, trimLimits, zoomAt } from "./geometry";
+import { RULER, dragFade, dragTrim, dropTarget, hitTest, trimLimits, zoomAt } from "./geometry";
 
 const v = { start: 0, fpp: 1000, trackHeight: 80 };
 
@@ -41,5 +41,53 @@ describe("drag maths", () => {
     const z = zoomAt({ start: 1000, fpp: 100, trackHeight: 80 }, 50, 0.5);
     expect(z.fpp).toBe(50);
     expect(z.start + 50 * z.fpp).toBe(1000 + 50 * 100);
+  });
+});
+
+describe("dropTarget", () => {
+  const p = demoProject(); // 3 tracks: ids 1, 3, 5
+
+  it("maps coordinates onto existing tracks with snapped startFrame", () => {
+    const t0 = dropTarget(p, v, 123, RULER + 10, 0, 24000);
+    expect(t0).toEqual({ trackIndex: 0, trackId: p.tracks[0].id, startFrame: 120000 });
+
+    const t2 = dropTarget(p, v, 96, RULER + 2 * 80 + 40, 0, 0);
+    expect(t2).toEqual({ trackIndex: 2, trackId: p.tracks[2].id, startFrame: 96000 });
+  });
+
+  it("accounts for vertical scroll and horizontal view offset", () => {
+    const scrolledView = { start: 48000, fpp: 1000, trackHeight: 80 };
+    const t = dropTarget(p, scrolledView, 50, RULER + 10, 80, 24000);
+    // y = RULER + 10, scrollY = 80 => cy = RULER + 90 => track index 1
+    // x = 50 => frame = 48000 + 50000 = 98000 => snaps to 96000
+    expect(t).toEqual({ trackIndex: 1, trackId: p.tracks[1].id, startFrame: 96000 });
+  });
+
+  it("maps sticky ruler drops to a new track even when scrolled vertically", () => {
+    const t = dropTarget(p, v, 48, RULER - 1, 160, 24000);
+    expect(t).toEqual({ trackIndex: null, trackId: null, startFrame: 48000 });
+  });
+
+  it("maps drops below the last track and on empty projects to a new track", () => {
+    const below = dropTarget(p, v, 100, RULER + 3 * 80 + 5, 0, 24000);
+    expect(below).toEqual({ trackIndex: null, trackId: null, startFrame: 96000 });
+
+    const empty = { ...p, tracks: [] };
+    const onEmpty = dropTarget(empty, v, 72, RULER + 20, 0, 24000);
+    expect(onEmpty).toEqual({ trackIndex: null, trackId: null, startFrame: 72000 });
+  });
+
+  it("clamps negative x to 0", () => {
+    expect(dropTarget(p, v, -50, RULER + 20, 0, 24000)).toEqual({
+      trackIndex: 0,
+      trackId: p.tracks[0].id,
+      startFrame: 0,
+    });
+    const offsetView = { start: 48000, fpp: 1000, trackHeight: 80 };
+    expect(dropTarget(p, offsetView, -25, RULER + 20, 0, 24000)).toEqual({
+      trackIndex: 0,
+      trackId: p.tracks[0].id,
+      startFrame: 48000,
+    });
   });
 });

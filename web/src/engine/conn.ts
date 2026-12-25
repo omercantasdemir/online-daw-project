@@ -1,15 +1,29 @@
 import type { EngineEvent } from "./protocol";
 
-/** What the UI talks to: the real engine over WebSocket or the in-page mock. */
+export type ConnKind = "engine" | "mock" | "browser";
+
+/** Handler for importing local audio files (Setup file picker or timeline drag-and-drop). */
+export type AudioFilesHandler = (files: File[], trackId: number | null, startFrame: number) => Promise<void> | void;
+
+/** What the UI talks to: the real engine over WebSocket, the browser WASM core, or the in-page mock. */
 export interface Conn {
-  readonly kind: "engine" | "mock";
+  readonly kind: ConnKind;
   request<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
   onEvent(fn: (e: EngineEvent) => void): () => void;
   onClose(fn: () => void): () => void;
   close(): void;
+  onAudioFiles?: AudioFilesHandler;
+  /** A cab IR or amp model picked in the browser → its media name (browser mode). */
+  addMediaFile?(file: File): Promise<{ media: string }>;
 }
 
+/** Commands that can honestly take long (big projects, exports): don't give up on them early. */
+const SLOW = new Set(["project.open", "project.new", "render.bounce", "media.import", "devices.calibrate", "transfer.begin", "transfer.finish", "transfer.out"]);
+const SLOW_MS = 10 * 60_000;
+
 export class EngineError extends Error {}
+
+export const ERR_NOT_REACHABLE = "engine not reachable";
 
 /** Minimal socket surface, so tests can pass a fake. */
 export interface SocketLike {
@@ -42,7 +56,7 @@ export class WsConn implements Conn {
   static open(url: string, make: (url: string) => SocketLike = (u) => new WebSocket(u) as unknown as SocketLike, timeoutMs = 15000): Promise<WsConn> {
     return new Promise((resolve, reject) => {
       const sock = make(url);
-      const fail = () => reject(new EngineError("engine not reachable"));
+      const fail = () => reject(new EngineError(ERR_NOT_REACHABLE));
       sock.onerror = fail;
       sock.onclose = fail;
       sock.onopen = () => resolve(new WsConn(sock, timeoutMs));
@@ -56,7 +70,7 @@ export class WsConn implements Conn {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new EngineError(`${cmd}: no answer`));
-      }, this.timeoutMs);
+      }, SLOW.has(cmd) ? Math.max(SLOW_MS, this.timeoutMs) : this.timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       this.sock.send(JSON.stringify({ ...args, id, cmd }));
     });

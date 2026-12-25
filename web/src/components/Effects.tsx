@@ -30,10 +30,10 @@ function FxCard({ trackId, index, fx, count }: { trackId: number; index: number;
       <div className={s.fxHead}>
         <span className={s.title}>{S.fxNames[fx.type]}</span>
         <span className={s.spacer} />
-        <button className={cx(s.btn, s.small)} disabled={index === 0} onClick={() => run("fx.move", { track_id: trackId, from: index, to: index - 1 })} title="Earlier">
+        <button className={cx(s.btn, s.small)} disabled={index === 0} onClick={() => run("fx.move", { track_id: trackId, from: index, to: index - 1 })} title={S.fxEarlier}>
           ←
         </button>
-        <button className={cx(s.btn, s.small)} disabled={index === count - 1} onClick={() => run("fx.move", { track_id: trackId, from: index, to: index + 1 })} title="Later">
+        <button className={cx(s.btn, s.small)} disabled={index === count - 1} onClick={() => run("fx.move", { track_id: trackId, from: index, to: index + 1 })} title={S.fxLater}>
           →
         </button>
         <button className={cx(s.btn, s.small, !fx.bypass && s.on)} onClick={() => send({ ...fx, bypass: !fx.bypass }, true)} title={S.bypass}>
@@ -61,6 +61,8 @@ export function Effects() {
   const project = useDaw((st) => st.project);
   const selected = useDaw((st) => st.selectedTrack);
   const run = useDaw((st) => st.run);
+  const conn = useDaw((st) => st.conn);
+  const picker = useRef<HTMLInputElement>(null);
   const [fileFx, setFileFx] = useState<{ type: "cab" | "nam"; path: string } | null>(null);
   const t = project?.tracks.find((t) => t.id === selected);
   if (!t) return <div className={s.muted}>{S.selectTrack}</div>;
@@ -70,6 +72,16 @@ export function Effects() {
     if (m) {
       await run("fx.add", { track_id: t.id, effect: { ...DEFAULT_EFFECTS[fileFx.type], media: m.media, bypass: false } });
       setFileFx(null);
+    }
+  };
+  const addPicked = async (file: File) => {
+    if (!fileFx || !conn?.addMediaFile) return;
+    try {
+      const m = await conn.addMediaFile(file);
+      await run("fx.add", { track_id: t.id, effect: { ...DEFAULT_EFFECTS[fileFx.type], media: m.media, bypass: false } });
+      setFileFx(null);
+    } catch (e) {
+      useDaw.getState().notify("error", e instanceof Error ? e.message : String(e));
     }
   };
   return (
@@ -95,13 +107,35 @@ export function Effects() {
             </option>
           ))}
         </select>
-        {fileFx !== null && (
+        {fileFx !== null && conn?.addMediaFile && (
+          <div className={s.row}>
+            <input
+              ref={picker}
+              type="file"
+              accept={fileFx.type === "cab" ? "audio/*,.wav" : ".nam"}
+              className={s.hidden}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) void addPicked(f);
+              }}
+            />
+            <button className={cx(s.btn, s.on)} onClick={() => picker.current?.click()}>
+              {fileFx.type === "cab" ? S.chooseIr : S.chooseNam}
+            </button>
+            <button className={s.btn} onClick={() => setFileFx(null)}>
+              ✕
+            </button>
+          </div>
+        )}
+        {fileFx !== null && !conn?.addMediaFile && (
           <>
             <div className={s.row}>
               <PathField
                 value={fileFx.path}
                 onChange={(path) => setFileFx({ ...fileFx, path })}
                 mode="file"
+                kind="ir-nam"
                 exts={fileFx.type === "cab" ? ["wav"] : ["nam"]}
                 placeholder={fileFx.type === "cab" ? S.cabPath : S.namPath}
                 title={fileFx.type === "cab" ? S.loadIr : S.loadNam}

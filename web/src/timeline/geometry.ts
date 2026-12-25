@@ -105,3 +105,24 @@ export function zoomAt(v: View, x: number, factor: number, minFpp = 8, maxFpp = 
   const f = v.start + x * v.fpp;
   return { ...v, fpp, start: Math.max(0, f - x * fpp) };
 }
+
+export interface DropTarget {
+  /** Project track index, or null when dropping on the ruler / empty space (creates a new track). */
+  trackIndex: number | null;
+  /** Target track ID, or null when a new track should be created. */
+  trackId: number | null;
+  /** Snapped timeline start frame (>= 0). */
+  startFrame: number;
+}
+
+/**
+ * Maps a canvas-relative drop coordinate `(x, y)` (with vertical scroll `scrollY`) to
+ * the target track (or `null` for a new track) and snapped `startFrame`.
+ */
+export function dropTarget(p: Project, v: View, x: number, y: number, scrollY: number, step: number): DropTarget {
+  const startFrame = snapTo(xToFrame(Math.max(0, x), v), step);
+  if (y < RULER) return { trackIndex: null, trackId: null, startFrame };
+  const ti = trackAt(y + scrollY, v, p.tracks.length);
+  if (ti < 0) return { trackIndex: null, trackId: null, startFrame };
+  return { trackIndex: ti, trackId: p.tracks[ti].id, startFrame };
+}

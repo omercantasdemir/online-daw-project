@@ -49,7 +49,7 @@ export function ClipPanel() {
           {S.delete}
         </button>
         <span className={s.muted}>
-          {(c.start / project.sample_rate).toFixed(3)} s → {((c.start + c.length) / project.sample_rate).toFixed(3)} s
+          {S.clipRange((c.start / project.sample_rate).toFixed(3), ((c.start + c.length) / project.sample_rate).toFixed(3))}
         </span>
       </div>
     </div>

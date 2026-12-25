@@ -51,6 +51,19 @@ export function fadePresets(p: Project): { label: "none" | "10 ms" | "100 ms" | 
   ];
 }
 
+const MIN_GAIN_DB = -96;
+const MAX_GAIN_DB = 24;
+
+function clampGain(db: number): number {
+  return Math.max(MIN_GAIN_DB, Math.min(MAX_GAIN_DB, db));
+}
+
+function formatGain(db: number): string {
+  const s = db.toFixed(1);
+  if (s === "0.0" || s === "-0.0") return "0.0 dB";
+  return `${db > 0 ? "+" : ""}${s} dB`;
+}
+
 export function audioClipMenu(p: Project, c: Clip, mouseFrame: number, snapStep: number, t: MenuText): MenuRow[] {
   const at = snapTo(mouseFrame, snapStep);
   const canSplit = at > c.start && at < c.start + c.length;
@@ -75,8 +88,8 @@ export function audioClipMenu(p: Project, c: Clip, mouseFrame: number, snapStep:
     { kind: "sep" },
     {
       kind: "choices",
-      label: `${c.gain_db > 0 ? "+" : ""}${c.gain_db.toFixed(1)} dB`,
-      items: [set("gain-down", t.gainDown, { gain_db: Math.max(-96, c.gain_db - 3) }), set("gain-up", t.gainUp, { gain_db: Math.min(24, c.gain_db + 3) })],
+      label: formatGain(c.gain_db),
+      items: [set("gain-down", t.gainDown, { gain_db: clampGain(c.gain_db - 3) }), set("gain-up", t.gainUp, { gain_db: clampGain(c.gain_db + 3) })],
     },
     { kind: "sep" },
     { kind: "item", item: { id: "delete", label: t.delete, action: { kind: "cmds", cmds: [["clip.delete", { clip_id: c.id }]] }, danger: true } },
@@ -94,7 +107,7 @@ export function drumClipMenu(p: Project, trackId: number, d: DrumClip, t: MenuTe
         action: {
           kind: "copy-drums",
           add: { track_id: trackId, start: d.start + drumLength(p, d), bars: d.bars, steps_per_bar: d.steps_per_bar },
-          set: { lanes: d.lanes, gain_db: d.gain_db },
+          set: { lanes: d.lanes.map((l) => ({ ...l, steps: [...l.steps] })), gain_db: d.gain_db },
         },
       },
     },

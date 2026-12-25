@@ -1,17 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { filterAudioFiles } from "@/browser/decode";
+import type { AudioFilesHandler } from "@/engine/conn";
 import { type Track, framesPerBar } from "@/engine/protocol";
 import { snapFrames, snapTo } from "@/lib/audio-math";
 import { useDaw } from "@/store";
 import { S } from "@/strings";
 import { THEME, TRACK_COLORS, type Preview, drawTimeline } from "@/timeline/draw";
 import {
+  type DropTarget,
   RULER,
   dragDrumBars,
   dragFade,
   dragMove,
   dragTrim,
+  dropTarget,
   hitTest,
   trackAt,
   xToFrame,
@@ -49,6 +53,8 @@ function TrackHeader({ t, index }: { t: Track; index: number }) {
   const inputs = useDaw((st) => st.status.audio?.in_channels ?? 2);
   const height = useDaw((st) => st.view.trackHeight);
   const [editing, setEditing] = useState(false);
+  // Inputs, recording and monitoring are the installed engine's.
+  const live = useDaw((st) => st.conn?.kind !== "browser");
   const isDrums = t.drums.length > 0 && t.clips.length === 0 && t.input == null;
   return (
     <div className={cx(s.trackHead, selected && s.trackHeadSel)} style={{ height }} onMouseDown={() => select(useDaw.getState().selectedClip, t.id)}>
@@ -66,7 +72,7 @@ function TrackHeader({ t, index }: { t: Track; index: number }) {
             onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
           />
         ) : (
-          <div className={s.trackName} onDoubleClick={() => setEditing(true)} title="Double-click to rename">
+          <div className={s.trackName} onDoubleClick={() => setEditing(true)} title={S.renameTrackHelp}>
             {t.name}
           </div>
         )}
@@ -77,12 +83,12 @@ function TrackHeader({ t, index }: { t: Track; index: number }) {
           <button className={cx(s.btn, s.small, t.solo && s.on)} onClick={() => run("track.set", { track_id: t.id, solo: !t.solo })}>
             {S.solo}
           </button>
-          {!isDrums && (
+          {!isDrums && live && (
             <>
-              <button className={cx(s.btn, s.small, t.armed && s.rec)} onClick={() => run("track.set", { track_id: t.id, armed: !t.armed })} title="Arm for recording">
+              <button className={cx(s.btn, s.small, t.armed && s.rec)} onClick={() => run("track.set", { track_id: t.id, armed: !t.armed })} title={S.armHelp}>
                 {S.arm}
               </button>
-              <button className={cx(s.btn, s.small, t.monitor && s.on)} onClick={() => run("track.set", { track_id: t.id, monitor: !t.monitor })} title="Hear the input through this track">
+              <button className={cx(s.btn, s.small, t.monitor && s.on)} onClick={() => run("track.set", { track_id: t.id, monitor: !t.monitor })} title={S.monitorHelp}>
                 {S.monitor}
               </button>
               <select
@@ -95,7 +101,7 @@ function TrackHeader({ t, index }: { t: Track; index: number }) {
                 <option value="">–</option>
                 {Array.from({ length: Math.max(inputs, (t.input ?? 0) + 1) }, (_, i) => (
                   <option key={i} value={i}>
-                    in {i + 1}
+                    {S.inN(i + 1)}
                   </option>
                 ))}
               </select>
@@ -103,7 +109,7 @@ function TrackHeader({ t, index }: { t: Track; index: number }) {
           )}
         </div>
         {height > 60 && <HMeter m={meters.tracks[index]} />}
-        {height > 70 && t.fx.length > 0 && <span className={s.muted} style={{ fontSize: 10 }}>{t.fx.filter((f) => !f.bypass).length} fx</span>}
+        {height > 70 && t.fx.length > 0 && <span className={s.muted} style={{ fontSize: 10 }}>{S.fxCount(t.fx.filter((f) => !f.bypass).length)}</span>}
       </div>
     </div>
   );
@@ -117,7 +123,18 @@ type Drag =
   | { kind: "ruler"; x0: number; f0: number; moved: boolean }
   | { kind: "pan"; x0: number; start: number };
 
-export function Arrange() {
+export interface ArrangeProps {
+  onAudioFiles?: AudioFilesHandler;
+}
+
+function hasDraggedFiles(dt: DataTransfer | null | undefined): boolean {
+  if (!dt) return false;
+  if (dt.files && dt.files.length > 0) return true;
+  return Array.from(dt.types).includes("Files");
+}
+
+export function Arrange({ onAudioFiles }: ArrangeProps = {}) {
+  const conn = useDaw((st) => st.conn);
   const project = useDaw((st) => st.project);
   const view = useDaw((st) => st.view);
   const status = useDaw((st) => st.status);
@@ -126,7 +143,9 @@ export function Arrange() {
   const lang = useDaw((st) => st.lang);
   const selectedClip = useDaw((st) => st.selectedClip);
   const snap = useDaw((st) => st.snap);
-  const { run, select, setView, setPanel } = useDaw.getState();
+  const { run, select, setView, setPanel, notify, onAudioFiles: storeOnAudioFiles } = useDaw.getState();
+  const handleAudioFiles = onAudioFiles ?? storeOnAudioFiles;
+  const canDropFiles = Boolean(onAudioFiles ?? conn?.onAudioFiles);
   const mediaLength = useMediaLength();
 
   const wrap = useRef<HTMLDivElement>(null);
@@ -134,10 +153,12 @@ export function Arrange() {
   const [size, setSize] = useState({ w: 800, h: 300 });
   const [scrollY, setScrollY] = useState(0);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [dropPreview, setDropPreview] = useState<DropTarget | null>(null);
   const [loopPreview, setLoopPreview] = useState<{ start: number; end: number } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; rows: MenuRow[] } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const drag = useRef<Drag | null>(null);
+  const dragDepth = useRef(0);
 
   // The timeline only mounts once a project is open, so watch it whenever it (re)appears.
   const hasProject = project != null;
@@ -165,6 +186,13 @@ export function Arrange() {
   }, [status.position, status.playing, size.w, view.start, view.fpp, setView]);
 
   useEffect(() => {
+    if (!canDropFiles || !hasProject) {
+      dragDepth.current = 0;
+      setDropPreview(null);
+    }
+  }, [canDropFiles, hasProject]);
+
+  useEffect(() => {
     const c = canvas.current;
     if (!c || !project) return;
     const dpr = window.devicePixelRatio || 1;
@@ -174,8 +202,8 @@ export function Arrange() {
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const p = loopPreview ? { ...project, loop_range: loopPreview, loop_enabled: true } : project;
-    drawTimeline(ctx, { project: p, view, width: size.w, height: size.h, scrollY, position: status.position, peaks, selectedClip, preview });
-  }, [project, view, size, scrollY, status.position, peaks, peaksTick, selectedClip, preview, loopPreview, lang]);
+    drawTimeline(ctx, { project: p, view, width: size.w, height: size.h, scrollY, position: status.position, peaks, selectedClip, preview, dropTarget: dropPreview });
+  }, [project, view, size, scrollY, status.position, peaks, peaksTick, selectedClip, preview, dropPreview, loopPreview, lang]);
 
   if (!project) return <div className={s.empty}>{S.noProject}</div>;
 
@@ -374,9 +402,64 @@ export function Arrange() {
     }
   };
 
+  const computeDropTarget = (e: React.DragEvent): DropTarget | null => {
+    const r = canvas.current?.getBoundingClientRect();
+    if (!r) return null;
+    return dropTarget(project, view, e.clientX - r.left, e.clientY - r.top, scrollY, step);
+  };
+
+  const onDragEnter = (e: React.DragEvent) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    if (!canDropFiles) return;
+    dragDepth.current += 1;
+    setDropPreview(computeDropTarget(e));
+  };
+
+  const onDragOver = (e: React.DragEvent) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    if (!canDropFiles) {
+      e.dataTransfer.dropEffect = "none";
+      return;
+    }
+    e.dataTransfer.dropEffect = "copy";
+    const next = computeDropTarget(e);
+    setDropPreview((prev) =>
+      prev && next && prev.trackIndex === next.trackIndex && prev.trackId === next.trackId && prev.startFrame === next.startFrame
+        ? prev
+        : next,
+    );
+  };
+
+  const onDragLeave = (e: React.DragEvent) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    if (!canDropFiles) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDropPreview(null);
+  };
+
+  const onDrop = (e: React.DragEvent) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDropPreview(null);
+    if (!canDropFiles) return;
+    const dropped = Array.from(e.dataTransfer.files);
+    if (dropped.length === 0) return;
+    const audioFiles = filterAudioFiles(dropped);
+    if (audioFiles.length === 0) {
+      notify("warn", S.dropAudioOnly);
+      return;
+    }
+    const target = computeDropTarget(e);
+    if (!target) return;
+    void handleAudioFiles(audioFiles, target.trackId, target.startFrame);
+  };
+
   const addTrack = async (drums: boolean) => {
     if (drums) {
-      const r = await run<{ track_id: number }>("track.add", { name: "Drums", input: null });
+      const r = await run<{ track_id: number }>("track.add", { name: S.drumTrackName, input: null });
       if (!r) return;
       const bar = framesPerBar(project);
       const c = await run<{ clip_id: number }>("drums.add", { track_id: r.track_id, start: Math.round(Math.floor(status.position / bar) * bar), bars: 2 });
@@ -407,7 +490,15 @@ export function Arrange() {
           ))}
         </div>
       </div>
-      <div className={s.timelineWrap} ref={wrap} style={{ background: THEME.bg }}>
+      <div
+        className={cx(s.timelineWrap, dropPreview && s.dropActive)}
+        ref={wrap}
+        style={{ background: THEME.bg }}
+        onDragEnter={onDragEnter}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+      >
         <canvas
           ref={canvas}
           className={s.canvas}

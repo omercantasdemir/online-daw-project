@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MockEngine } from "./mock";
 import type { EngineEvent, Project } from "./protocol";
 
@@ -86,5 +86,30 @@ describe("mock engine", () => {
     await m.request("drive.pull", { id: "d1", path: "/demo/Old song" });
     await wait();
     expect(drive().at(-1)).toMatchObject({ op: "pull", ok: true, result: { path: "/demo/Old song" } });
+  });
+
+  it("logs audio file drops and imports via console.info", () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const { m } = setup();
+      const f1 = new File([new Uint8Array([1, 2])], "riff.wav", { type: "audio/wav" });
+      const f2 = new File([new Uint8Array([3, 4])], "lead.mp3", { type: "audio/mpeg" });
+
+      m.onAudioFiles([f1, f2], 1, 96000);
+      expect(info).toHaveBeenCalledWith("[mock] onAudioFiles", {
+        files: ["riff.wav", "lead.mp3"],
+        trackId: 1,
+        startFrame: 96000,
+      });
+
+      m.onAudioFiles([f1], null, 0);
+      expect(info).toHaveBeenCalledWith("[mock] onAudioFiles", {
+        files: ["riff.wav"],
+        trackId: null,
+        startFrame: 0,
+      });
+    } finally {
+      info.mockRestore();
+    }
   });
 });

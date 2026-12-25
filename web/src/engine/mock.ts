@@ -652,4 +652,12 @@ export class MockEngine implements Conn {
   mediaLength(name: string) {
     return this.media[name];
   }
+
+  onAudioFiles(files: File[], trackId: number | null, startFrame: number): void {
+    console.info("[mock] onAudioFiles", {
+      files: files.map((f) => f.name),
+      trackId,
+      startFrame,
+    });
+  }
 }

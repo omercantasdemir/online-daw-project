@@ -31,7 +31,7 @@ export function ClipMenu({ x, y, rows, onClose }: { x: number; y: number; rows: 
   useLayoutEffect(() => {
     const el = ref.current;
     if (el) setPos(placeMenu(x, y, el.offsetWidth, el.offsetHeight, window.innerWidth, window.innerHeight));
-  }, [x, y]);
+  }, [x, y, rows]);
 
   useEffect(() => {
     const away = (e: Event) => {
@@ -63,8 +63,10 @@ export function ClipMenu({ x, y, rows, onClose }: { x: number; y: number; rows: 
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     const all = [...(ref.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+    if (all.length === 0) return;
     const i = all.indexOf(document.activeElement as HTMLButtonElement);
-    all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
+    const next = i < 0 ? (e.key === "ArrowDown" ? 0 : all.length - 1) : (i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length;
+    all[next].focus();
   };
 
   return (

@@ -85,7 +85,7 @@ export function DrumEditor() {
         <button className={s.btn} onClick={() => run("drums.delete", { clip_id: d.id })}>
           {S.delete}
         </button>
-        <span className={s.muted}>click = on/off · shift+click = accent</span>
+        <span className={s.muted}>{S.drumGridHelp}</span>
       </div>
       <div className={s.drumGrid} style={{ gridTemplateColumns: `200px repeat(${steps}, minmax(14px, 1fr))` }}>
         {d.lanes.map((l, li) => (

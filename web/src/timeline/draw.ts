@@ -3,7 +3,7 @@
 import { type Clip, type DrumClip, type Project, drumLength, framesPerBar, framesPerBeat } from "@/engine/protocol";
 import type { PeaksCache } from "@/lib/peaks-cache";
 import { S } from "@/strings";
-import { RULER, type View, frameToX } from "./geometry";
+import { type DropTarget, RULER, type View, frameToX } from "./geometry";
 
 export const TRACK_COLORS = ["#4f9cf9", "#f97c4f", "#57c785", "#c77dff", "#f2c94c", "#4fd1c5", "#f45b8d", "#9aa5b1"];
 
@@ -43,6 +43,7 @@ export interface DrawInput {
   peaks: PeaksCache | null;
   selectedClip: number | null;
   preview: Preview | null;
+  dropTarget?: DropTarget | null;
 }
 
 function withPreview(c: Clip, pv: Preview | null): Clip {
@@ -166,7 +167,7 @@ function drawClip(ctx: CanvasRenderingContext2D, d: DrawInput, c: Clip, top: num
   ctx.fillStyle = THEME.bg;
   ctx.font = "11px system-ui, sans-serif";
   ctx.textBaseline = "middle";
-  const tags = [c.reverse ? "◀ rev" : "", c.gain_db ? `${c.gain_db > 0 ? "+" : ""}${c.gain_db.toFixed(1)} dB` : ""].filter(Boolean).join(" · ");
+  const tags = [c.reverse ? S.revTag : "", c.gain_db ? `${c.gain_db > 0 ? "+" : ""}${c.gain_db.toFixed(1)} dB` : ""].filter(Boolean).join(" · ");
   ctx.fillText(c.media.replace(/\.wav$/, "") + (tags ? `  ${tags}` : ""), x0 + 5, top + 9);
   ctx.restore();
   if (sel) {
@@ -226,6 +227,61 @@ function drawDrums(ctx: CanvasRenderingContext2D, d: DrawInput, dc: DrumClip, to
   }
 }
 
+function drawDropTarget(ctx: CanvasRenderingContext2D, d: DrawInput, target: DropTarget) {
+  const { project: p, view: v, width, height, scrollY } = d;
+  const isNew = target.trackIndex == null;
+  const colorIdx = isNew ? p.tracks.length : target.trackIndex!;
+  const color = TRACK_COLORS[colorIdx % TRACK_COLORS.length];
+
+  let top: number;
+  let h: number;
+  if (isNew) {
+    const naturalTop = RULER + p.tracks.length * v.trackHeight;
+    if (naturalTop - scrollY < height - 20) {
+      top = naturalTop;
+      h = v.trackHeight;
+    } else {
+      top = RULER + scrollY;
+      h = Math.min(v.trackHeight, 36);
+    }
+  } else {
+    top = RULER + target.trackIndex! * v.trackHeight;
+    h = v.trackHeight;
+  }
+
+  ctx.save();
+  ctx.fillStyle = color + (isNew ? "1c" : "24");
+  ctx.fillRect(0, top, width, h);
+
+  ctx.strokeStyle = color + "cc";
+  ctx.lineWidth = 1.5;
+  if (isNew) ctx.setLineDash([6, 4]);
+  ctx.strokeRect(1, top + 1, Math.max(0, width - 2), Math.max(0, h - 2));
+  ctx.setLineDash([]);
+
+  const sx = frameToX(target.startFrame, v);
+  if (sx >= 0 && sx <= width) {
+    const rx = Math.round(sx);
+    ctx.fillStyle = color;
+    ctx.fillRect(rx, top, 2, h);
+    ctx.beginPath();
+    ctx.moveTo(rx - 4, top);
+    ctx.lineTo(rx + 6, top);
+    ctx.lineTo(rx + 1, top + 6);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  if (isNew) {
+    ctx.fillStyle = THEME.text;
+    ctx.font = "600 12px system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    const labelX = sx >= 0 && sx <= width - 120 ? Math.round(sx) + 8 : 10;
+    ctx.fillText(S.dropNewTrack, labelX, top + h / 2);
+  }
+  ctx.restore();
+}
+
 export function drawTimeline(ctx: CanvasRenderingContext2D, d: DrawInput) {
   const { project: p, view: v, width, height } = d;
   ctx.fillStyle = THEME.bg;
@@ -253,6 +309,7 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, d: DrawInput) {
       drawClip(ctx, d, pc, RULER + ti * v.trackHeight, v.trackHeight, TRACK_COLORS[ti % TRACK_COLORS.length]);
     }
   });
+  if (d.dropTarget) drawDropTarget(ctx, d, d.dropTarget);
   ctx.restore();
   drawRuler(ctx, d);
   const px = frameToX(d.position, v);

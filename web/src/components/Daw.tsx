@@ -7,6 +7,7 @@ import { S } from "@/strings";
 import { Arrange } from "./Arrange";
 import { BottomPanel } from "./BottomPanel";
 import { ConnectScreen } from "./ConnectScreen";
+import { BusyCover, EngineDialog } from "./EngineDialog";
 import { Notices } from "./Notices";
 import { TopBar } from "./TopBar";
 import s from "./ui.module.css";
@@ -14,6 +15,7 @@ import s from "./ui.module.css";
 function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
       const el = e.target as HTMLElement;
       if (el && (el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA")) return;
       const st = useDaw.getState();
@@ -30,6 +32,7 @@ function useShortcuts() {
         const c = findAudio();
         if (c) run("clip.duplicate", { clip_id: c.id, start: c.start + c.length });
       } else if (mod) handled = false;
+      else if ((e.key === "r" || e.key === "R") && st.conn?.kind === "browser") st.setNeedEngine(true);
       else if (e.key === "r" || e.key === "R") run(status.recording ? "transport.stop" : "transport.record");
       else if (e.key === "k" || e.key === "K") run("transport.metronome", { on: !project.metronome });
       else if (e.key === "l" || e.key === "L") {
@@ -66,16 +69,21 @@ export function Daw() {
     useDaw.getState().initLang();
   }, []);
   useEffect(() => {
-    // ?demo opens the mock; ?engine=ws://… points at another engine address.
+    // ?demo opens the mock; ?engine=ws://… points at another engine address. Otherwise carry on
+    // where the work was done last; a first visit gets to choose.
     const q = new URLSearchParams(window.location.search);
     if (q.has("demo")) connect("mock");
     else if (q.get("engine")) connect("engine", q.get("engine")!);
-    else connect("engine");
+    else {
+      const mode = q.has("browser") ? "browser" : useDaw.getState().lastMode();
+      if (mode) connect(mode);
+    }
   }, [connect]);
   if (connState !== "ready") {
     return (
       <>
         <ConnectScreen />
+        <BusyCover />
         <Notices />
       </>
     );
@@ -88,6 +96,8 @@ export function Daw() {
         <BottomPanel />
         <div className={s.footer}>{S.shortcuts}</div>
       </div>
+      <EngineDialog />
+      <BusyCover />
       <Notices />
     </div>
   );

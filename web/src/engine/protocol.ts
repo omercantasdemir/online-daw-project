@@ -114,7 +114,7 @@ export interface Peaks {
   from: number;
   channels: number;
   /** [min, max] per channel, interleaved, per block. */
-  peaks: number[];
+  peaks: ArrayLike<number>;
 }
 
 export interface FsEntry {
@@ -145,6 +145,8 @@ export interface DriveStatus {
   /** The open project has been pushed or pulled before. */
   linked: boolean;
   config_dir: string;
+  /** Media files done so far, e.g. "3/12" (browser mode). */
+  progress?: string | null;
 }
 
 export interface DriveProject {
@@ -154,15 +156,16 @@ export interface DriveProject {
 
 export type DriveEvent =
   | { event: "drive"; op: "login"; ok: boolean; error?: string; status: DriveStatus; result?: null }
-  | { event: "drive"; op: "push"; ok: boolean; error?: string; status: DriveStatus; result?: { uploaded: number; already_there: number } }
+  | { event: "drive"; op: "push"; ok: boolean; error?: string; status: DriveStatus; result?: { uploaded: number; already_there: number; quiet?: boolean } }
   | { event: "drive"; op: "list"; ok: boolean; error?: string; status: DriveStatus; result?: DriveProject[] }
-  | { event: "drive"; op: "pull"; ok: boolean; error?: string; status: DriveStatus; result?: { path: string; downloaded: number } };
+  | { event: "drive"; op: "pull"; ok: boolean; error?: string; status: DriveStatus; result?: { path: string; downloaded: number; opened?: boolean } };
 
 export type EngineEvent =
   | { event: "project"; rev: number; path: string | null; project: Project }
   | ({ event: "status" } & Status)
   | ({ event: "meters" } & Meters)
   | { event: "notice"; level: "info" | "warn" | "error"; text: string }
+  | { event: "drive_status"; status: DriveStatus }
   | DriveEvent;
 
 export const DEFAULT_EFFECTS: Record<EffectType, Effect> = {

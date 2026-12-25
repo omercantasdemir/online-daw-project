@@ -2,8 +2,8 @@
 
 ## Components
 
-- **Web UI** (`web/`, working): Next.js static export + TypeScript, Zustand state, canvas timeline. Mirrors project state and sends every change
-  to the engine as a command. Never touches audio.
+- **Web UI** (`web/`): Next.js static export + TypeScript, Zustand state, canvas timeline. Mirrors project state and sends
+  every change as a command, to the engine or to the audio core in the page.
 - **Local engine**: Rust (`engine/`). Threads: real-time audio (no allocation, no locks), recording disk writer,
   control (WebSocket), sync (Google Drive).
 - **Link**: WebSocket on `127.0.0.1`, origin-checked, paired with a one-time code. See [protocol.md](protocol.md).
@@ -22,7 +22,8 @@
 | `fx` | Gain, EQ, reverb, delay, gate, cab IR | done (NAM planned) |
 | `drums` | Grid sequencer, synth kit and samples | done |
 | `calib` | Round-trip latency measurement | done |
-| `sync` | Google Drive (`drive.file` scope) | planned |
+| `drive` | Google Drive (`drive.file` scope) | done |
+| `transfer` | Projects to and from the browser | done |
 
 ## Audio path
 
@@ -49,27 +50,27 @@ queue drops or pads to stay near one buffer and counts an xrun.
 - The project is compiled into a `Session` on the control thread and swapped into the audio thread whole; the old
   one is freed back on the control thread.
 
-## Planned: browser first, engine when needed
+## Browser first, engine when needed
 
-The browser does what it can on its own (open, edit, play, mix, export WAV: the `wasm/` core). Where it can't
-or starts to struggle, you download / start the engine and carry on with the same project:
+The browser does what it can on its own: open, edit, play, mix, effects, export WAV, on the `wasm/` core (the same Rust
+code as the engine). Where it can't, or starts to struggle, the same project goes on in the engine:
 
-- **Needs the engine:** recording, monitoring through the DAW, ASIO, MP3. Pressing one of these in the browser
-  offers "start the engine" (download link if it isn't installed, connect if it is).
-- **Struggling:** repeated playback underruns (the player reports them) offer "continue with the engine".
-- **Handing over:** on connecting, the open project and the media the engine doesn't have yet (names are content
-  hashes, so only missing files travel) go over the connection; the engine opens it from its disk. Going back to the
-  browser takes the engine's saved project the same way.
-- **Where the project lives:** in both places: the engine's folder on disk and a copy in the browser's storage,
-  each showing which side saved last. When the program closes, a background backup goes to Google Drive.
+- **Needs the engine:** recording, monitoring through the DAW, ASIO, MP3. Pressing record in the browser offers it
+  (download, or connect when it's running). Repeated playback underruns suggest it too.
+- **Handing over** (`transfer.*`): the project and the media the other side doesn't have (names are content hashes) go
+  over the paired connection, both ways. Each side remembers the version last exchanged; if both changed since, both
+  are kept as separate projects.
+- **Google Drive** works from both: the engine with a "Desktop app" OAuth client, the page with a "Web application"
+  one. Both must be in the same Google Cloud project, because `drive.file` only shows files made by the same project.
+  A push stops when Drive's copy was saved from somewhere else in the meantime. A project that's on Drive is saved there
+  again by itself: from the browser about 20 seconds after the last save, from the engine when it quits.
+- **Another computer:** open the site, sign in with Google, open the project from Drive. No engine.
 
-- **Another computer, no engine:** open the site, sign in with Google and continue a project from Drive in the
-  browser alone (playback, pan, fades, simple effects, even on a 20-track song). So the browser talks to Drive itself
-  (Google sign-in in the page, a web OAuth client in the same Google Cloud project as the engine's desktop client, so
-  both see the same `drive.file` files) and saves back to it.
-- **Media size for that:** 20 tracks × 4 min stored as 32-bit float WAV is ~0.9 GB mono / ~1.8 GB stereo to
-  download and keep in memory, too much for a browser. Media on Drive goes as FLAC (lossless, about half), the
-  browser keeps samples as 16/24-bit in memory and downloads tracks as they're needed (waveforms first, from stored
-  peaks), and caches them in its storage so a second visit is quick.
+| Browser module | Job |
+| --- | --- |
+| `web/src/engine/browser.ts` | The protocol's commands on the wasm core: projects, playback, saving, Drive jobs |
+| `web/src/engine/transfer.ts` | Browser ↔ engine |
+| `web/src/browser/` | Storage (OPFS), player (AudioWorklet), decoding, WAV, Drive, links between copies |
 
-To be built after the browser mode itself is done (needs engine commands for uploading a project and media).
+**Size:** 20 mono tracks × 4 minutes take about 1.2 GB of memory as 32-bit float and play at about 20× real time on a
+laptop core. Still open: FLAC on Drive (about half the download) and loading tracks as they're needed.

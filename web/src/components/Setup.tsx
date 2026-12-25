@@ -1,14 +1,29 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { DeviceInfo, DriveStatus } from "@/engine/protocol";
+import type { AudioFilesHandler } from "@/engine/conn";
+import type { DeviceInfo } from "@/engine/protocol";
 import { useDaw } from "@/store";
 import { S } from "@/strings";
+import { BrowserSetup } from "./BrowserSetup";
 import { cx } from "./cx";
+import { DriveSection } from "./DriveSection";
 import { FilePicker, PathField } from "./FilePicker";
 import s from "./ui.module.css";
 
-export function Setup() {
+export interface SetupProps {
+  onAudioFiles?: AudioFilesHandler;
+}
+
+export function Setup({ onAudioFiles }: SetupProps = {}) {
+  const inBrowser = useDaw((st) => st.conn?.kind === "browser");
+  const fromStore = useDaw((st) => st.onAudioFiles);
+  return inBrowser ? <BrowserSetup onAudioFiles={onAudioFiles ?? fromStore} /> : <EngineSetup />;
+}
+
+function EngineSetup() {
+  const isEngine = useDaw((st) => st.conn?.kind === "engine");
+  const toBrowser = useDaw((st) => st.continueInBrowser);
   const project = useDaw((st) => st.project);
   const path = useDaw((st) => st.path);
   const audio = useDaw((st) => st.status.audio);
@@ -57,7 +72,7 @@ export function Setup() {
             {ins.map((d) => (
               <option key={d.id} value={d.id}>
                 {hosts.length > 1 ? `[${d.host}] ` : ""}
-                {d.name} ({d.input_channels} in)
+                {d.name} ({S.inCh(d.input_channels)})
               </option>
             ))}
           </select>
@@ -71,7 +86,7 @@ export function Setup() {
             {outs.map((d) => (
               <option key={d.id} value={d.id}>
                 {hosts.length > 1 ? `[${d.host}] ` : ""}
-                {d.name} ({d.output_channels} out)
+                {d.name} ({S.outCh(d.output_channels)})
               </option>
             ))}
           </select>
@@ -149,6 +164,7 @@ export function Setup() {
             value={projPath}
             onChange={setProjPath}
             mode="project"
+            kind="project"
             placeholder={S.projectPath}
             title={S.openProject}
             onPick={(p) => run("project.open", { path: p }).then(refresh)}
@@ -163,8 +179,8 @@ export function Setup() {
         {newOpen && (
           <FilePicker
             mode="save"
+            kind="project"
             title={S.newProjectTitle}
-            start={path ?? undefined}
             defaultName={S.newSongName}
             onClose={() => setNewOpen(false)}
             onPick={(p) => {
@@ -193,6 +209,7 @@ export function Setup() {
             value={importPath}
             onChange={setImportPath}
             mode="file"
+            kind="wav"
             exts={["wav"]}
             placeholder={S.wavPath}
             title={S.importWav}
@@ -205,9 +222,9 @@ export function Setup() {
         </div>
         <span className={s.title}>{S.bounce}</span>
         <div className={s.row}>
-          <PathField value={bouncePath} onChange={setBouncePath} mode="save" exts={["wav", "mp3"]} placeholder={S.bouncePath} title={S.bounce} defaultName="mix.wav" disabled={!project} />
+          <PathField value={bouncePath} onChange={setBouncePath} mode="save" kind="bounce" exts={["wav", "mp3"]} placeholder={S.bouncePath} title={S.bounce} defaultName="mix.wav" disabled={!project} />
           {/\.mp3$/i.test(bouncePath) && (
-            <select className={s.select} value={kbps} onChange={(e) => setKbps(e.target.value)} title="MP3 bitrate">
+            <select className={s.select} value={kbps} onChange={(e) => setKbps(e.target.value)} title={S.mp3Bitrate}>
               {["128", "160", "192", "224", "256", "320"].map((k) => (
                 <option key={k} value={k}>
                   {k} kbps
@@ -227,81 +244,17 @@ export function Setup() {
           </button>
         </div>
       </div>
-    </div>
-  );
-}
 
-function DriveSection() {
-  const drive = useDaw((st) => st.drive);
-  const list = useDaw((st) => st.driveProjects);
-  const project = useDaw((st) => st.project);
-  const path = useDaw((st) => st.path);
-  const run = useDaw((st) => st.run);
-  const [target, setTarget] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    run<DriveStatus>("drive.status").then((d) => d && useDaw.setState({ drive: d }));
-  }, [run, path]);
-
-  if (!drive) return null;
-  const busy = drive.busy != null;
-  // Pull next to the open project by default (same parent folder), named after the Drive folder.
-  const parent = path ? path.replace(/[\\/][^\\/]*$/, "") : "";
-  const dest = (id: string, name: string) => target[id] ?? (parent ? `${parent}/${name}` : "");
-
-  return (
-    <div className={s.section}>
-      <span className={s.title}>{S.drive}</span>
-      {!drive.client ? (
-        <span className={s.muted}>
-          {S.driveNoClient} <code>{drive.config_dir}</code>
-        </span>
-      ) : !drive.signed_in ? (
-        <div className={s.row}>
-          <button className={cx(s.btn, s.on)} disabled={busy} onClick={() => run("drive.login")}>
-            {S.driveSignIn}
-          </button>
-          {drive.busy === "login" && <span className={s.muted}>{S.driveWaiting}</span>}
-        </div>
-      ) : (
-        <>
+      {isEngine && (
+        <div className={s.section}>
+          <span className={s.title}>{S.continueInBrowser}</span>
+          <span className={s.muted}>{S.continueInBrowserHelp}</span>
           <div className={s.row}>
-            <button className={cx(s.btn, s.on)} disabled={!project || busy} onClick={() => run("drive.push")}>
-              {drive.busy === "push" ? "…" : S.drivePush}
-            </button>
-            <button className={s.btn} disabled={busy} onClick={() => run("drive.list")}>
-              {drive.busy === "list" ? "…" : S.driveList}
-            </button>
-            <button className={s.btn} disabled={busy} onClick={() => run<DriveStatus>("drive.logout").then((d) => d && useDaw.setState({ drive: d, driveProjects: null }))}>
-              {S.driveSignOut}
+            <button className={s.btn} disabled={!project} onClick={() => void toBrowser()}>
+              {S.continueInBrowser}
             </button>
           </div>
-          <span className={s.muted}>
-            {S.driveSignedIn}
-            {drive.linked ? ` · ${S.driveLinked}` : ""}
-          </span>
-          {list && (
-            <div className={s.list}>
-              {list.length === 0 && <span className={s.muted}>—</span>}
-              {list.map((f) => (
-                <div key={f.id} className={s.row}>
-                  <span style={{ minWidth: 120 }}>{f.name}</span>
-                  <PathField
-                    value={dest(f.id, f.name)}
-                    onChange={(v) => setTarget({ ...target, [f.id]: v })}
-                    mode="save"
-                    placeholder={S.drivePullTo}
-                    title={S.drivePullTo}
-                    defaultName={f.name}
-                  />
-                  <button className={s.btn} disabled={busy || !dest(f.id, f.name)} onClick={() => run("drive.pull", { id: f.id, path: dest(f.id, f.name) })}>
-                    {drive.busy === "pull" ? "…" : S.drivePull}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </>
+        </div>
       )}
     </div>
   );

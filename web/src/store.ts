@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import { type Conn, EngineError, WsConn } from "@/engine/conn";
+import { BrowserEngine } from "@/engine/browser";
 import { MockEngine } from "@/engine/mock";
+import { sendToEngine, takeFromEngine } from "@/engine/transfer";
+import { Links } from "@/browser/links";
+import { OpfsStore } from "@/browser/storage";
 import type { DriveProject, DriveStatus, EngineEvent, Meters, Peaks, Project, Status } from "@/engine/protocol";
 import { MeterBallistics, type Snap } from "@/lib/audio-math";
 import { PeaksCache } from "@/lib/peaks-cache";
@@ -16,8 +20,12 @@ export interface Notice {
   text: string;
 }
 
+/** The newest engine for every system. */
+export const ENGINE_DOWNLOAD = "https://github.com/omercantasdemir/online-daw-project/releases/latest";
 export const DEFAULT_URL = "ws://127.0.0.1:47800/ws";
 const TOKEN_KEY = "daw.engine.token";
+/** Where the work was done last: "browser" or "engine". */
+const MODE_KEY = "daw.mode";
 
 const emptyStatus: Status = {
   position: 0,
@@ -60,10 +68,28 @@ export interface DawState {
   driveProjects: DriveProject[] | null;
   lang: Lang;
 
-  connect(kind: "engine" | "mock", url?: string): Promise<void>;
+  /** Drive's copy was saved from somewhere else: the user picks which one goes on. */
+  driveChanged: boolean;
+  /** A browser project on its way to the engine: sent as soon as the engine is connected. */
+  moving: string | null;
+  /** What a transfer is doing right now, shown over the page. */
+  busyText: string | null;
+  /** Something that needs the installed engine was pressed in the browser. */
+  needEngine: boolean;
+
+  /** `target`: the engine's address, or the browser project to open. */
+  connect(kind: "engine" | "mock" | "browser", target?: string): Promise<void>;
+  /** The mode used last, or null on a first visit. */
+  lastMode(): "browser" | "engine" | null;
+  /** Takes the open browser project to the engine on this computer. */
+  continueInEngine(): Promise<void>;
+  /** Takes the engine's open project into the browser. */
+  continueInBrowser(): Promise<void>;
+  setNeedEngine(on: boolean): void;
   pair(code: string): Promise<void>;
   disconnect(): void;
   run<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T | undefined>;
+  onAudioFiles(files: File[], trackId: number | null, startFrame: number): Promise<void>;
   notify(level: Notice["level"], text: string): void;
   dismiss(id: number): void;
   setView(v: Partial<View>): void;
@@ -79,6 +105,8 @@ let noticeId = 1;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectDelay = 1000;
 let lastMeters = 0;
+/** Goes up with every connect: an older one that finishes late steps aside. */
+let connectTurn = 0;
 
 function storage(): Storage | null {
   try {
@@ -135,15 +163,45 @@ export const useDaw = create<DawState>((set, get) => {
         break;
       case "drive":
         set({ drive: e.status });
-        if (!e.ok) break; // the engine also sends the error as a notice
+        if (!e.ok) {
+          if (e.op === "push" && e.error?.startsWith("changed on Drive")) set({ driveChanged: true });
+          break; // the engine also sends the error as a notice
+        }
+        if (e.op === "push" || e.op === "pull") set({ driveChanged: false });
         if (e.op === "login") get().notify("info", S.driveSignedIn);
         if (e.op === "list" && e.result) set({ driveProjects: e.result });
-        if (e.op === "push" && e.result) get().notify("info", S.drivePushed(e.result.uploaded, e.result.already_there));
+        if (e.op === "push" && e.result && !e.result.quiet) get().notify("info", S.drivePushed(e.result.uploaded, e.result.already_there));
         if (e.op === "pull" && e.result) {
-          get().notify("info", S.drivePulled(e.result.path, e.result.downloaded));
-          void get().run("project.open", { path: e.result.path });
+          if (e.result.opened) get().notify("info", S.drivePulledHere(e.result.downloaded));
+          else {
+            get().notify("info", S.drivePulled(e.result.path, e.result.downloaded));
+            void get().run("project.open", { path: e.result.path });
+          }
         }
         break;
+      case "drive_status":
+        set({ drive: e.status });
+        break;
+    }
+  };
+
+  const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+  /** Once the engine is connected: hands over the browser project waiting for it, if any. */
+  const deliver = async () => {
+    const id = get().moving;
+    const conn = get().conn;
+    if (!id || !conn || conn.kind !== "engine") return;
+    set({ busyText: S.movingToEngine });
+    try {
+      const r = await sendToEngine(conn, await OpfsStore.open(), new Links(storage()), id, (n, of) => set({ busyText: of > 0 ? `${S.movingToEngine} ${n}/${of}` : S.movingToEngine }));
+      get().notify("info", S.nowInEngine(r.path));
+      if (r.keptBoth) get().notify("warn", S.keptBoth);
+    } catch (e) {
+      const m = message(e);
+      get().notify("error", /unknown command/.test(m) ? S.engineTooOld : m);
+    } finally {
+      set({ moving: null, busyText: null });
     }
   };
 
@@ -198,10 +256,40 @@ export const useDaw = create<DawState>((set, get) => {
     drive: null,
     driveProjects: null,
     lang: "en",
+    driveChanged: false,
+    moving: null,
+    busyText: null,
+    needEngine: false,
 
     async connect(kind, url) {
-      get().conn?.close();
-      set({ connState: "connecting", lastError: null, meters: newMeters(), project: null, conn: null, drive: null, driveProjects: null });
+      const turn = ++connectTurn;
+      const old = get().conn;
+      if (kind !== "engine" && reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      set({ connState: "connecting", lastError: null, meters: newMeters(), project: null, status: emptyStatus, conn: null, drive: null, driveProjects: null, driveChanged: false, needEngine: false });
+      old?.close();
+      if (kind === "browser") {
+        set({ moving: null });
+        try {
+          const b = await BrowserEngine.open();
+          if (turn !== connectTurn) {
+            b.close();
+            return;
+          }
+          attach(b);
+          await b.start(url);
+          if (get().conn !== b) return;
+          storage()?.setItem(MODE_KEY, "browser");
+          set({ connState: "ready" });
+        } catch (e) {
+          if (turn !== connectTurn) return;
+          get().conn?.close();
+          set({ connState: "offline", conn: null, lastError: S.browserFailed(message(e)) });
+        }
+        return;
+      }
       if (kind === "mock") {
         const m = new MockEngine();
         attach(m);
@@ -213,6 +301,10 @@ export const useDaw = create<DawState>((set, get) => {
       set({ url: target });
       try {
         const c = await WsConn.open(target);
+        if (turn !== connectTurn) {
+          c.close();
+          return;
+        }
         attach(c);
         const token = storage()?.getItem(TOKEN_KEY);
         if (!token) {
@@ -221,15 +313,60 @@ export const useDaw = create<DawState>((set, get) => {
         }
         try {
           await c.request("hello", { token, client: "web" });
-          reconnectDelay = 1000;
-          set({ connState: "ready" });
         } catch {
           storage()?.removeItem(TOKEN_KEY);
           set({ connState: "pairing" });
+          return;
         }
+        reconnectDelay = 1000;
+        storage()?.setItem(MODE_KEY, "engine");
+        set({ connState: "ready" });
+        await deliver();
       } catch (e) {
-        set({ connState: "offline", lastError: e instanceof Error ? e.message : String(e) });
+        if (turn !== connectTurn) return;
+        set({ connState: "offline", lastError: message(e) });
       }
+    },
+
+    lastMode() {
+      const m = storage()?.getItem(MODE_KEY);
+      if (m === "browser" || m === "engine") return m;
+      return storage()?.getItem(TOKEN_KEY) ? "engine" : null; // paired before modes existed
+    },
+
+    async continueInEngine() {
+      const c = get().conn;
+      if (!(c instanceof BrowserEngine) || !c.projectId) return;
+      const id = c.projectId;
+      set({ needEngine: false });
+      try {
+        await c.flush();
+      } catch (e) {
+        get().notify("error", S.saveFailed(message(e)));
+        return;
+      }
+      set({ moving: id });
+      await get().connect("engine");
+    },
+
+    async continueInBrowser() {
+      const c = get().conn;
+      if (!c || c.kind !== "engine" || !get().project) return;
+      set({ busyText: S.movingToBrowser });
+      try {
+        const r = await takeFromEngine(c, await OpfsStore.open(), new Links(storage()), (n, of) => set({ busyText: of > 0 ? `${S.movingToBrowser} ${n}/${of}` : S.movingToBrowser }));
+        await get().connect("browser", r.id);
+        if (r.keptBoth) get().notify("warn", S.keptBoth);
+      } catch (e) {
+        const m = message(e);
+        get().notify("error", /unknown command/.test(m) ? S.engineTooOld : m);
+      } finally {
+        set({ busyText: null });
+      }
+    },
+
+    setNeedEngine(needEngine) {
+      set({ needEngine });
     },
 
     async pair(code) {
@@ -238,7 +375,9 @@ export const useDaw = create<DawState>((set, get) => {
       try {
         const r = await c.request<{ token: string }>("hello", { code: code.trim(), client: "web" });
         storage()?.setItem(TOKEN_KEY, r.token);
+        storage()?.setItem(MODE_KEY, "engine");
         set({ connState: "ready", lastError: null });
+        await deliver();
       } catch (e) {
         set({ lastError: e instanceof Error ? e.message : String(e) });
       }
@@ -248,7 +387,8 @@ export const useDaw = create<DawState>((set, get) => {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = null;
       const c = get().conn;
-      set({ conn: null, connState: "idle", project: null, status: emptyStatus, drive: null, driveProjects: null });
+      connectTurn++;
+      set({ conn: null, connState: "idle", project: null, status: emptyStatus, drive: null, driveProjects: null, moving: null, needEngine: false });
       c?.close();
     },
 
@@ -263,6 +403,21 @@ export const useDaw = create<DawState>((set, get) => {
       } catch (e) {
         get().notify("error", e instanceof EngineError || e instanceof Error ? e.message : String(e));
         return undefined;
+      }
+    },
+
+    async onAudioFiles(files, trackId, startFrame) {
+      if (files.length === 0) return;
+      const c = get().conn;
+      if (!c) {
+        get().notify("warn", S.notConnected);
+        return;
+      }
+      if (!c.onAudioFiles) return;
+      try {
+        await c.onAudioFiles(files, trackId, startFrame);
+      } catch (e) {
+        get().notify("error", e instanceof EngineError || e instanceof Error ? e.message : String(e));
       }
     },
 

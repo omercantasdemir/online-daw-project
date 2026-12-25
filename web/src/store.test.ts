@@ -223,3 +223,70 @@ describe("store: language", () => {
     expect(useDaw.getState().lang).toBe("en");
   });
 });
+
+describe("store: onAudioFiles", () => {
+  it("warns when disconnected and ignores empty file lists", async () => {
+    const useDaw = await freshStore();
+    const { S } = await import("@/strings");
+    const file = new File([new Uint8Array([1])], "guitar.wav", { type: "audio/wav" });
+
+    await useDaw.getState().onAudioFiles([], null, 0);
+    expect(useDaw.getState().notices).toHaveLength(0);
+
+    await useDaw.getState().onAudioFiles([file], null, 0);
+    expect(useDaw.getState().notices).toHaveLength(1);
+    expect(useDaw.getState().notices[0]).toMatchObject({ level: "warn", text: S.notConnected });
+  });
+
+  it("delegates to conn.onAudioFiles and surfaces thrown errors as notices", async () => {
+    const useDaw = await freshStore();
+    const calls: { files: File[]; trackId: number | null; startFrame: number }[] = [];
+    const file = new File([new Uint8Array([1])], "drums.flac", { type: "audio/flac" });
+
+    useDaw.setState({
+      conn: {
+        kind: "browser",
+        request: async () => null as never,
+        onEvent: () => () => {},
+        onClose: () => () => {},
+        close: () => {},
+        onAudioFiles: async (files, trackId, startFrame) => {
+          calls.push({ files, trackId, startFrame });
+        },
+      },
+      connState: "ready",
+    });
+
+    await useDaw.getState().onAudioFiles([file], 3, 48000);
+    expect(calls).toEqual([{ files: [file], trackId: 3, startFrame: 48000 }]);
+    expect(useDaw.getState().notices).toHaveLength(0);
+
+    useDaw.setState({
+      conn: {
+        kind: "browser",
+        request: async () => null as never,
+        onEvent: () => () => {},
+        onClose: () => () => {},
+        close: () => {},
+        onAudioFiles: async () => {
+          throw new Error("corrupt audio");
+        },
+      },
+    });
+
+    await useDaw.getState().onAudioFiles([file], null, 0);
+    expect(useDaw.getState().notices).toHaveLength(1);
+    expect(useDaw.getState().notices[0]).toMatchObject({ level: "error", text: "corrupt audio" });
+  });
+
+  it("does nothing without error when conn omits onAudioFiles (engine mode)", async () => {
+    storage.setItem(TOKEN_KEY, "tok-1");
+    const useDaw = await freshStore();
+    await useDaw.getState().connect("engine");
+    const file = new File([new Uint8Array([1])], "riff.wav", { type: "audio/wav" });
+
+    await useDaw.getState().onAudioFiles([file], 1, 0);
+    expect(useDaw.getState().notices).toHaveLength(0);
+    useDaw.getState().disconnect();
+  });
+});
