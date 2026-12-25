@@ -1,0 +1,50 @@
+name: release
+
+# A version tag (v0.2.0) builds the engine for every system and publishes it under Releases, where the
+# web UI's "Download the engine" points. The ASIO build isn't part of it (Steinberg's SDK has its own
+# licence terms): it stays an artifact of the `engine` workflow.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, file: daw-engine.exe, name: daw-engine-windows-x64.exe }
+          - { os: macos-latest, file: daw-engine, name: daw-engine-macos-arm64 }
+          - { os: ubuntu-22.04, file: daw-engine, name: daw-engine-linux-x64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers
+        if: runner.os == 'Linux'
+        run: (sudo apt-get update || true) && sudo apt-get install -y libasound2-dev
+      - run: cargo build --locked --release
+        working-directory: engine
+      - run: mkdir -p dist && cp "engine/target/release/${{ matrix.file }}" "dist/${{ matrix.name }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Engine $GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

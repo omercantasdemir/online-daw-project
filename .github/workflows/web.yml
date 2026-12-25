@@ -2,9 +2,9 @@ name: web
 
 on:
   push:
-    paths: ["web/**", ".github/workflows/web.yml"]
+    paths: ["web/**", "wasm/**", "engine/src/**", ".github/workflows/web.yml"]
   pull_request:
-    paths: ["web/**", ".github/workflows/web.yml"]
+    paths: ["web/**", "wasm/**", "engine/src/**", ".github/workflows/web.yml"]
 
 jobs:
   test:
@@ -19,7 +19,16 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wasm
       - run: npm ci
+      - run: npm run typecheck
+      - name: The audio core (the browser mode tests run against it)
+        run: npm run build:wasm
       - run: npm test
       - run: npm run build
         env:
