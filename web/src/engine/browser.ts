@@ -151,8 +151,12 @@ export class BrowserEngine implements Conn {
     });
   }
 
-  /** Opens `id`, else the project used last, else the newest, else a new one. */
-  async start(id?: string): Promise<void> {
+  /** Opens `id`, else the project used last, else the newest, else a new one. `fresh`: a new one with that name. */
+  async start(id?: string, fresh?: string): Promise<void> {
+    if (fresh) {
+      await this.request("project.new", { name: fresh });
+      return;
+    }
     const list = await this.d.store.listProjects();
     const last = defaultStorage()?.getItem(LAST_KEY);
     const order = [id, last, ...list.map((p) => p.id)].filter((x): x is string => !!x && list.some((p) => p.id === x));

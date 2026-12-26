@@ -5,6 +5,7 @@ import { MockEngine } from "@/engine/mock";
 import { sendToEngine, takeFromEngine } from "@/engine/transfer";
 import { Links } from "@/browser/links";
 import { OpfsStore } from "@/browser/storage";
+import { StemsError, gridStart, receiveStems } from "@/browser/stems-in";
 import { type DriveProject, type DriveStatus, type EngineEvent, type Meters, type Peaks, type Project, type Status, framesPerBar } from "@/engine/protocol";
 import { MeterBallistics, type Snap } from "@/lib/audio-math";
 import { PeaksCache } from "@/lib/peaks-cache";
@@ -95,8 +96,10 @@ export interface DawState {
   /** Something that needs the installed engine was pressed in the browser. */
   needEngine: boolean;
 
-  /** `target`: the engine's address, or the browser project to open. */
-  connect(kind: "engine" | "mock" | "browser", target?: string): Promise<void>;
+  /** `target`: the engine's address, or the browser project to open. `fresh`: name of a new browser project instead. */
+  connect(kind: "engine" | "mock" | "browser", target?: string, fresh?: string): Promise<void>;
+  /** Takes a song's stems from the page that opened this one into a new browser project, a track each. */
+  openStems(): Promise<void>;
   /** The mode used last, or null on a first visit. */
   lastMode(): "browser" | "engine" | null;
   /** Takes the open browser project to the engine on this computer. */
@@ -135,6 +138,7 @@ let reconnectDelay = 1000;
 let lastMeters = 0;
 /** Goes up with every connect: an older one that finishes late steps aside. */
 let connectTurn = 0;
+let takingStems = false;
 
 function storage(): Storage | null {
   try {
@@ -310,7 +314,7 @@ export const useDaw = create<DawState>((set, get) => {
     busyText: null,
     needEngine: false,
 
-    async connect(kind, url) {
+    async connect(kind, url, fresh) {
       const turn = ++connectTurn;
       const old = get().conn;
       if (kind !== "engine" && reconnectTimer) {
@@ -328,7 +332,7 @@ export const useDaw = create<DawState>((set, get) => {
             return;
           }
           attach(b);
-          await b.start(url);
+          await b.start(url, fresh);
           if (get().conn !== b) return;
           storage()?.setItem(MODE_KEY, "browser");
           set({ connState: "ready" });
@@ -374,6 +378,43 @@ export const useDaw = create<DawState>((set, get) => {
       } catch (e) {
         if (turn !== connectTurn) return;
         set({ connState: "offline", lastError: message(e) });
+      }
+    },
+
+    async openStems() {
+      if (takingStems) return;
+      takingStems = true;
+      set({ busyText: S.stemsWaiting });
+      try {
+        let start = 0;
+        let of = 0;
+        const song = await receiveStems(
+          window,
+          async (s) => {
+            of = s.count;
+            set({ busyText: S.stemsComing(s.name, 0, of) });
+            await get().connect("browser", undefined, s.name);
+            const c = get().conn;
+            if (!c || get().connState !== "ready") throw new Error(get().lastError ?? S.notConnected);
+            if (s.bpm) await c.request("project.set", { tempo_bpm: s.bpm });
+            start = gridStart(s.bpm, s.beat, get().project!.sample_rate);
+          },
+          async (file, n) => {
+            const c = get().conn;
+            if (!c?.onAudioFiles) throw new Error(S.notConnected);
+            await c.onAudioFiles([file], null, start);
+            set({ busyText: S.stemsComing(get().project?.name ?? "", n, of) });
+          },
+        );
+        get().notify("info", S.stemsHere(song.count));
+      } catch (e) {
+        const code = e instanceof StemsError ? e.code : null;
+        get().notify("error", code === "no_opener" || code === "no_answer" ? S.stemsNoPage : S.stemsFailed(message(e)));
+        const mode = get().lastMode();
+        if (get().connState === "idle" && mode) await get().connect(mode);
+      } finally {
+        takingStems = false;
+        set({ busyText: null });
       }
     },
 

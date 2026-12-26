@@ -77,7 +77,10 @@ export function Daw() {
     // ?demo opens the mock; ?engine=ws://… points at another engine address. Otherwise carry on
     // where the work was done last; a first visit gets to choose.
     const q = new URLSearchParams(window.location.search);
-    if (q.has("demo")) connect("mock");
+    if (window.location.hash === "#stems") {
+      // Opened by a stem splitter page: a reload carries on normally.
+      void useDaw.getState().openStems().finally(() => window.history.replaceState(null, "", window.location.pathname + window.location.search));
+    } else if (q.has("demo")) connect("mock");
     else if (q.get("engine")) connect("engine", q.get("engine")!);
     else {
       const mode = q.has("browser") ? "browser" : useDaw.getState().lastMode();

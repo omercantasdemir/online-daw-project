@@ -22,6 +22,13 @@ Chrome may ask whether this site may reach devices on the local network: allow i
 127.0.0.1. `?browser` opens browser mode directly (the page otherwise carries on where you last worked). `?demo` runs an in-page mock engine instead (no audio), `?engine=ws://host:port/ws` points
 at another engine address.
 
+## Stems from another page
+
+A page on the home network can hand a song over: it opens this site at `/#stems` and answers its `postMessage`s with
+the song's name, tempo, first beat and one audio file per stem (`src/browser/stems-in.ts` has the messages). They
+open as a new browser project, a track each, moved so the beats fall on the grid. Only the page that opened the tab
+is heard, and only from a private address (LAN, localhost, `.local`, a tailnet).
+
 ## Google Drive in browser mode
 
 Needs an OAuth client id of type "Web application", in the same Google Cloud project as the engine's desktop client,
